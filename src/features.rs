@@ -40,6 +40,97 @@ fn wire(t: f32) -> u8 {
     (t * 2.0).round() as u8
 }
 
+/// Tablet-side features offered to apps (config `features`). A feature not
+/// offered is hidden from `getSystemData`, refused in `setAircon` and never
+/// run, whatever the state file says; its saved setting is kept, so offering
+/// it again restores it. Some original tablets do not offer all three, and
+/// Home Assistant only creates their controls when they are reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offered {
+    pub climate_control: bool,
+    pub my_auto: bool,
+    pub quiet_night: bool,
+}
+
+impl Default for Offered {
+    fn default() -> Self {
+        Offered {
+            climate_control: true,
+            my_auto: true,
+            quiet_night: true,
+        }
+    }
+}
+
+impl Offered {
+    /// Config names, in display order.
+    pub const NAMES: [&'static str; 3] = ["climate_control", "myauto", "quiet_night"];
+
+    /// Parse a comma-separated list of [`Offered::NAMES`]; empty offers none.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let mut o = Offered {
+            climate_control: false,
+            my_auto: false,
+            quiet_night: false,
+        };
+        for name in s.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            match name {
+                "climate_control" => o.climate_control = true,
+                "myauto" => o.my_auto = true,
+                "quiet_night" => o.quiet_night = true,
+                _ => {
+                    return Err(format!(
+                        "feature {name:?} (climate_control, myauto, quiet_night)"
+                    ))
+                }
+            }
+        }
+        Ok(o)
+    }
+
+    /// Names of the features not offered.
+    pub fn hidden(self) -> Vec<&'static str> {
+        let on = [self.climate_control, self.my_auto, self.quiet_night];
+        Self::NAMES
+            .iter()
+            .zip(on)
+            .filter(|(_, on)| !on)
+            .map(|(n, _)| *n)
+            .collect()
+    }
+
+    /// The tablet-side state as the features see it: features not offered
+    /// are off.
+    pub fn effective(self, app: &AppState) -> AppState {
+        let mut a = app.clone();
+        if !self.climate_control {
+            a.climate_control_enabled = false;
+        }
+        if !self.my_auto {
+            a.my_auto_enabled = false;
+            a.my_auto_selected = false;
+        }
+        if !self.quiet_night {
+            a.quiet_night_enabled = false;
+        }
+        a
+    }
+
+    /// Put back the saved settings [`Offered::effective`] switched off.
+    fn restore_hidden(self, app: &mut AppState, saved: &AppState) {
+        if !self.climate_control {
+            app.climate_control_enabled = saved.climate_control_enabled;
+        }
+        if !self.my_auto {
+            app.my_auto_enabled = saved.my_auto_enabled;
+            app.my_auto_selected = saved.my_auto_selected;
+        }
+        if !self.quiet_night {
+            app.quiet_night_enabled = saved.quiet_night_enabled;
+        }
+    }
+}
+
 /// Which features are currently in control.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Running {
@@ -60,7 +151,7 @@ pub fn running(st: &BusState, now: Instant) -> Running {
             ..Running::default()
         };
     };
-    running_in(&v, &st.app)
+    running_in(&v, &st.offered.effective(&st.app))
 }
 
 fn running_in(v: &View, app: &AppState) -> Running {
@@ -137,7 +228,9 @@ pub fn evaluate(st: &BusState, now: Instant, minute: Option<u16>) -> Plan {
     let Ok(v) = view(st, now) else {
         return Plan::default();
     };
-    let mut app = st.app.clone();
+    // Features not offered count as disabled: a running quiet night ends
+    // and restores, as if it had been switched off.
+    let mut app = st.offered.effective(&st.app);
     let mut plan = Plan::default();
     advance_transition(&v, &mut app, &mut plan);
     // Stopping (disabled, or the window ended) supersedes an unfinished
@@ -173,6 +266,7 @@ pub fn evaluate(st: &BusState, now: Instant, minute: Option<u16>) -> Plan {
             climate_control(&v, &mut plan);
         }
     }
+    st.offered.restore_hidden(&mut app, &st.app);
     if app != st.app {
         plan.app = Some(app);
     }
@@ -1016,6 +1110,80 @@ mod tests {
         let p = evaluate(&st, Instant::now(), Some(23 * 60 + 5));
         assert_eq!(status_write(&p).unwrap()[1], MODE_COOL);
         assert!(!p.app.unwrap().quiet_night_running);
+    }
+
+    fn hiding(o: &str, st: BusState) -> BusState {
+        BusState {
+            offered: Offered::parse(o).unwrap(),
+            ..st
+        }
+    }
+
+    #[test]
+    fn hidden_features_do_not_run_but_keep_their_settings() {
+        // Climate control on in the state file, but not offered.
+        let zones = [
+            z(1, true, 100, true, 22.0, Some(25.0)),
+            z(2, true, 100, true, 22.0, Some(23.0)),
+        ];
+        let st = hiding(
+            "myauto, quiet_night",
+            bus(&s(true, MODE_COOL, 22.0, 2), &zones, cc()),
+        );
+        let p = evaluate(&st, Instant::now(), Some(NOON));
+        assert!(p.writes.is_empty() && p.app.is_none(), "{p:?}");
+        assert!(!running(&st, Instant::now()).climate_control);
+
+        // MyAuto selected, but not offered.
+        let zones = [z(1, true, 100, true, 20.0, Some(26.0))];
+        let st = hiding(
+            "climate_control, quiet_night",
+            bus(&s(true, MODE_HEAT, 20.0, 1), &zones, my_auto(false)),
+        );
+        let p = evaluate(&st, Instant::now(), Some(NOON));
+        assert!(p.writes.is_empty() && p.app.is_none(), "{p:?}");
+        assert!(!running(&st, Instant::now()).my_auto);
+
+        // Quiet night enabled, not offered: does not start.
+        // (The fixture also enables climate control; hide that too.)
+        let st = hiding(
+            "myauto",
+            bus(&s(true, MODE_COOL, 23.0, 0), &quiet_zones(), quiet()),
+        );
+        let p = evaluate(&st, Instant::now(), Some(23 * 60));
+        assert!(p.writes.is_empty() && p.app.is_none(), "{p:?}");
+    }
+
+    #[test]
+    fn hiding_a_running_quiet_night_restores_and_keeps_it_enabled() {
+        let st = bus(&s(true, MODE_COOL, 23.0, 0), &quiet_zones(), quiet());
+        let app = evaluate(&st, Instant::now(), Some(23 * 60)).app.unwrap();
+        assert!(app.quiet_night_running);
+        let st = hiding(
+            "climate_control, myauto",
+            BusState {
+                app,
+                ..bus(&s(true, MODE_VENT, 16.0, 0), &night_zones(), quiet())
+            },
+        );
+        let p = evaluate(&st, Instant::now(), Some(23 * 60 + 5));
+        assert_eq!(status_write(&p).unwrap()[1], MODE_COOL);
+        let app = p.app.unwrap();
+        assert!(!app.quiet_night_running);
+        // The saved setting is kept for when it is offered again.
+        assert!(app.quiet_night_enabled);
+    }
+
+    #[test]
+    fn offered_parses_and_names_hidden_features() {
+        assert_eq!(
+            Offered::parse("climate_control,myauto,quiet_night"),
+            Ok(Offered::default())
+        );
+        let o = Offered::parse(" quiet_night ,, ").unwrap();
+        assert_eq!(o.hidden(), ["climate_control", "myauto"]);
+        assert!(Offered::parse("MyAuto").is_err());
+        assert!(Offered::default().hidden().is_empty());
     }
 
     #[test]

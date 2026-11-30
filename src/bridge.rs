@@ -113,6 +113,8 @@ pub struct BusState {
     /// Bumped on every change to `app`, so the daemon knows when to save
     /// and re-evaluate the features.
     pub app_version: u64,
+    /// Tablet-side features offered to apps (config, set at startup).
+    pub offered: crate::features::Offered,
     pub stats: Stats,
 }
 
@@ -192,6 +194,7 @@ impl BusState {
             last_seq: 0,
             app: AppState::default(),
             app_version: 0,
+            offered: crate::features::Offered::default(),
             stats: Stats::default(),
         }
     }
@@ -327,6 +330,12 @@ impl Handle {
     }
 
     /// Replace the tablet-side state (at startup, from the state file).
+    /// Set the tablet-side features offered to apps (from the config, at
+    /// startup; the controller's first evaluation applies it).
+    pub fn set_offered(&self, offered: crate::features::Offered) {
+        lock(&self.state).offered = offered;
+    }
+
     pub fn set_app(&self, app: AppState) {
         let mut st = lock(&self.state);
         st.app = app;
