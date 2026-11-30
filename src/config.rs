@@ -16,7 +16,7 @@
 //! my_app_rev = "15.1548"  # tablet app revision reported to apps
 //! aa_service_rev = "14.118"
 //! zone_names = "Living, Kitchen, Bed 1"   # zone 1 first, comma-separated
-//! advertise_features = true  # false hides climate control, MyAuto, quiet night
+//! features = "climate_control, myauto, quiet_night"  # offered to apps; "" for none
 //! ```
 
 use std::io;
@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 
 use crate::api::ApiInfo;
 use crate::bridge::TxMode;
+use crate::features::Offered;
 use crate::log::Level;
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/ductbridge.conf";
@@ -60,6 +61,8 @@ pub struct Config {
     /// Talk to a simulated control box instead of the serial port (implies
     /// active mode; never touches the bus).
     pub simulate: bool,
+    /// Tablet-side features offered to apps; the others are hidden and off.
+    pub features: Offered,
 }
 
 impl Default for Config {
@@ -72,6 +75,7 @@ impl Default for Config {
             api: ApiInfo::default(),
             state_file: "/var/lib/ductbridge/state.json".into(),
             simulate: false,
+            features: Offered::default(),
         }
     }
 }
@@ -146,13 +150,7 @@ fn set(cfg: &mut Config, key: &str, v: &str) -> Result<(), String> {
                 _ => return Err(format!("simulate {v:?} (true or false)")),
             }
         }
-        "advertise_features" => {
-            cfg.api.advertise_features = match v {
-                "true" => true,
-                "false" => false,
-                _ => return Err(format!("advertise_features {v:?} (true or false)")),
-            }
-        }
+        "features" => cfg.features = Offered::parse(v)?,
         "system_name" => cfg.api.system_name = v.to_string(),
         "system_id" if v.is_empty() => return Err("system_id must not be empty".into()),
         "system_id" => cfg.api.system_id = v.to_string(),
@@ -342,11 +340,18 @@ mod tests {
             (c.api.my_app_rev.as_str(), c.api.aa_service_rev.as_str()),
             ("15.1600", "14.120")
         );
-        let f = |_: &Path| Ok("advertise_features = false".to_string());
-        assert!(!run("", f).unwrap().api.advertise_features);
-        assert!(run("", no_file).unwrap().api.advertise_features);
-        let bad = |_: &Path| Ok("advertise_features = no".to_string());
-        assert!(run("", bad).unwrap_err().contains("advertise_features"));
+        assert_eq!(run("", no_file).unwrap().features, Offered::default());
+        let f = |_: &Path| Ok("features = \"myauto , climate_control\"".to_string());
+        let o = run("", f).unwrap().features;
+        assert!(o.climate_control && o.my_auto && !o.quiet_night);
+        assert_eq!(o.hidden(), ["quiet_night"]);
+        let f = |_: &Path| Ok("features = \"\"".to_string());
+        assert_eq!(run("", f).unwrap().features.hidden(), Offered::NAMES);
+        let bad = |_: &Path| Ok("features = \"myauto, sleep\"".to_string());
+        assert!(run("", bad).unwrap_err().contains("\"sleep\""));
+        // Replaced by `features` before any release.
+        let bad = |_: &Path| Ok("advertise_features = false".to_string());
+        assert!(run("", bad).unwrap_err().contains("unknown key"));
         let bad = |_: &Path| Ok("colour = blue".to_string());
         assert!(run("", bad).unwrap_err().contains("unknown key"));
     }

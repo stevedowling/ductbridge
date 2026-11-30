@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Map, Value};
 
 use crate::bridge::{BusState, Plan};
+use crate::features::Offered;
 use crate::record::{Record, DEST_CB, UNIT_AIRCON_RF};
 use crate::registers::{
     decode_error, Firmware, Mode, SystemStatus, ZoneConfig, ZoneInfo, ZoneState, MAX_SET_TEMP,
@@ -43,20 +44,24 @@ pub struct ApiInfo {
     pub aa_service_rev: String,
     /// Zone names, zone 1 first. Missing ones default to "Zone N".
     pub zone_names: Vec<String>,
-    /// Whether to send the climate control, MyAuto and quiet night settings.
-    /// Some original tablets leave them out, and Home Assistant only offers
-    /// those controls when they are sent.
-    pub advertise_features: bool,
 }
 
-/// The `info` keys left out when `advertise_features` is off.
-const FEATURE_KEYS: [&str; 5] = [
-    "climateControlModeEnabled",
-    "myAutoModeEnabled",
-    "myAutoCoolTargetTemp",
-    "myAutoHeatTargetTemp",
-    "quietNightModeEnabled",
-];
+/// The `info` settings of each tablet-side feature, left out of
+/// `getSystemData` and refused in `setAircon` when it is not offered. Its
+/// `*IsRunning` key stays (always false then), as original tablets that do
+/// not offer a feature still send it.
+fn feature_keys(o: Offered) -> impl Iterator<Item = &'static str> {
+    [
+        (o.climate_control, "climateControlModeEnabled"),
+        (o.my_auto, "myAutoModeEnabled"),
+        (o.my_auto, "myAutoCoolTargetTemp"),
+        (o.my_auto, "myAutoHeatTargetTemp"),
+        (o.quiet_night, "quietNightModeEnabled"),
+    ]
+    .into_iter()
+    .filter(|(offered, _)| !offered)
+    .map(|(_, k)| k)
+}
 
 impl Default for ApiInfo {
     fn default() -> Self {
@@ -68,7 +73,6 @@ impl Default for ApiInfo {
             my_app_rev: DEFAULT_MY_APP_REV.into(),
             aa_service_rev: DEFAULT_AA_SERVICE_REV.into(),
             zone_names: Vec::new(),
-            advertise_features: true,
         }
     }
 }
@@ -255,13 +259,11 @@ fn temp(t: f32) -> Value {
 /// the server answers 503 so clients retry instead of caching an empty system.
 pub fn system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value, String> {
     let mut d = all_system_data(st, info, now)?;
-    if !info.advertise_features {
-        let ac = d["aircons"]["ac1"]["info"]
-            .as_object_mut()
-            .expect("built by all_system_data");
-        for key in FEATURE_KEYS {
-            ac.remove(key);
-        }
+    let ac = d["aircons"]["ac1"]["info"]
+        .as_object_mut()
+        .expect("built by all_system_data");
+    for key in feature_keys(st.offered) {
+        ac.remove(key);
     }
     Ok(d)
 }
@@ -325,7 +327,7 @@ fn all_system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value,
                     "uid": format!("{:05x}", v.unit.1),
                     "state": if s.on { "on" } else { "off" },
                     // MyAuto is a tablet-side mode; the box sees cool/heat.
-                    "mode": if app.my_auto_enabled && app.my_auto_selected {
+                    "mode": if st.offered.my_auto && app.my_auto_enabled && app.my_auto_selected {
                         "myauto"
                     } else {
                         mode_name(s.mode)
@@ -519,7 +521,13 @@ pub fn set_aircon(query: &str, st: &BusState, now: Instant) -> Result<Plan, Stri
         for (part, val) in as_object(body, ac)? {
             match part.as_str() {
                 "info" => {
-                    let w = info_write(&v, as_object(val, "info")?, &mut app, &mut plan.log)?;
+                    let w = info_write(
+                        &v,
+                        as_object(val, "info")?,
+                        st.offered,
+                        &mut app,
+                        &mut plan.log,
+                    )?;
                     plan.writes.extend(w);
                 }
                 "zones" => {
@@ -621,9 +629,16 @@ const FEATURE_FIELDS: [&str; 5] = [
 fn info_write(
     v: &View,
     fields: &Map<String, Value>,
+    offered: Offered,
     app: &mut AppState,
     log: &mut Vec<String>,
 ) -> Result<Option<Record>, String> {
+    if let Some(k) = feature_keys(offered).find(|k| fields.contains_key(*k)) {
+        return Err(format!("{k}: feature not offered (config features)"));
+    }
+    if !offered.my_auto && fields.get("mode").and_then(Value::as_str) == Some("myauto") {
+        return Err("mode \"myauto\": feature not offered (config features)".into());
+    }
     // Pass 1: feature toggles and targets.
     for (k, val) in fields {
         match k.as_str() {
@@ -965,7 +980,6 @@ mod tests {
             my_app_rev: "15.2000".into(),
             aa_service_rev: "14.200".into(),
             zone_names: vec!["Living".into(), String::new()],
-            advertise_features: true,
         };
         let d = sd(&state(), &info).unwrap();
         assert_eq!(d["system"]["name"], "Home");
@@ -984,26 +998,107 @@ mod tests {
         h.snapshot()
     }
 
+    const ALL_FEATURE_KEYS: [&str; 5] = [
+        "climateControlModeEnabled",
+        "myAutoModeEnabled",
+        "myAutoCoolTargetTemp",
+        "myAutoHeatTargetTemp",
+        "quietNightModeEnabled",
+    ];
+
+    fn offering(o: &str) -> BusState {
+        let mut st = state();
+        st.offered = Offered::parse(o).unwrap();
+        st
+    }
+
     #[test]
-    fn feature_settings_can_be_hidden() {
-        let info = ApiInfo {
-            advertise_features: false,
-            ..ApiInfo::default()
-        };
-        let d = sd(&state(), &info).unwrap();
-        let ac = &d["aircons"]["ac1"]["info"];
-        for key in [
-            "climateControlModeEnabled",
-            "myAutoModeEnabled",
-            "myAutoCoolTargetTemp",
-            "myAutoHeatTargetTemp",
-            "quietNightModeEnabled",
-        ] {
-            assert!(ac.get(key).is_none(), "{key}");
+    fn each_feature_can_be_hidden_on_its_own() {
+        let cases: [(&str, &[&str]); 5] = [
+            ("climate_control, myauto, quiet_night", &[]),
+            ("climate_control, myauto", &["quietNightModeEnabled"]),
+            (
+                "climate_control, quiet_night",
+                &[
+                    "myAutoModeEnabled",
+                    "myAutoCoolTargetTemp",
+                    "myAutoHeatTargetTemp",
+                ],
+            ),
+            ("myauto, quiet_night", &["climateControlModeEnabled"]),
+            ("", &ALL_FEATURE_KEYS),
+        ];
+        for (offered, hidden) in cases {
+            let d = sd(&offering(offered), &ApiInfo::default()).unwrap();
+            let ac = &d["aircons"]["ac1"]["info"];
+            for key in ALL_FEATURE_KEYS {
+                assert_eq!(
+                    ac.get(key).is_none(),
+                    hidden.contains(&key),
+                    "{offered:?}: {key}"
+                );
+            }
+            // Original tablets that do not offer a feature still send these.
+            for key in [
+                "climateControlModeIsRunning",
+                "myAutoModeIsRunning",
+                "quietNightModeIsRunning",
+            ] {
+                assert_eq!(ac[key], false, "{offered:?}: {key}");
+            }
         }
-        assert_eq!(ac["quietNightModeIsRunning"], false);
-        let d = sd(&state(), &ApiInfo::default()).unwrap();
-        assert_eq!(d["aircons"]["ac1"]["info"]["myAutoModeEnabled"], false);
+    }
+
+    #[test]
+    fn hidden_features_are_refused_in_set_aircon() {
+        let st = offering("climate_control, myauto");
+        for (json, key) in [
+            (
+                r#"{"ac1":{"info":{"quietNightModeEnabled":true}}}"#,
+                "quietNightModeEnabled",
+            ),
+            (
+                r#"{"ac1":{"info":{"quietNightModeEnabled":false,"state":"on"}}}"#,
+                "quietNightModeEnabled",
+            ),
+        ] {
+            let e = sa(&q(json), &st).unwrap_err();
+            assert!(e.contains(key) && e.contains("not offered"), "{json}: {e}");
+        }
+        // Offered features still work.
+        let p = plan(
+            r#"{"ac1":{"info":{"climateControlModeEnabled":true}}}"#,
+            &st,
+        );
+        assert!(p.app.unwrap().climate_control_enabled);
+
+        let st = offering("climate_control, quiet_night");
+        for json in [
+            r#"{"ac1":{"info":{"myAutoModeEnabled":true}}}"#,
+            r#"{"ac1":{"info":{"myAutoCoolTargetTemp":25}}}"#,
+            r#"{"ac1":{"info":{"mode":"myauto"}}}"#,
+        ] {
+            let e = sa(&q(json), &st).unwrap_err();
+            assert!(e.contains("not offered"), "{json}: {e}");
+        }
+        assert_eq!(
+            sa(&q(r#"{"ac1":{"info":{"mode":"heat"}}}"#), &st)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn hidden_myauto_is_not_reported_as_the_mode() {
+        let mut st = offering("climate_control, quiet_night");
+        st.app.my_auto_enabled = true;
+        st.app.my_auto_selected = true;
+        let d = sd(&st, &ApiInfo::default()).unwrap();
+        assert_eq!(d["aircons"]["ac1"]["info"]["mode"], "cool");
+        st.offered = Offered::default();
+        let d = sd(&st, &ApiInfo::default()).unwrap();
+        assert_eq!(d["aircons"]["ac1"]["info"]["mode"], "myauto");
     }
 
     #[test]

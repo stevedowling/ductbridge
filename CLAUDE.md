@@ -125,7 +125,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 127 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 136 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **Nothing has been run against a real control box yet.**
 - Which session dialect the target CB uses is unknown (register-only "CAN2"
@@ -238,6 +238,15 @@ night does not start, a running one waits, and the daemon warns once. The
 service deliberately does not wait for time sync at startup (aircon
 control must not depend on the internet).
 
+- Offered features (config `features`, default all three:
+  `climate_control`, `myauto`, `quiet_night`; `Offered`, in
+  `BusState::offered`). Some original tablets do not offer all three (quiet
+  night is the app's MySleep$aver), and HA only creates controls for the
+  `*Enabled` keys it sees. A feature not offered: its settings keys are left
+  out of `getSystemData` (`*IsRunning` stays), `setAircon` refuses them and
+  mode "myauto" (`ack:false`), and the planner sees it as off
+  (`Offered::effective`; a running quiet night ends and restores), but its
+  saved setting is kept in the state file.
 - Timers: `countDownToOn/Off` minutes (int or numeric string, ≤ 720); at 0
   turn on/off. Setting one does not clear the other (unverified).
 - Climate control (`climateControlModeEnabled`): when on, cool/heat, not

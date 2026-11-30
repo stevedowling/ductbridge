@@ -187,6 +187,14 @@ fn main() -> ExitCode {
         cfg.mode
     };
     let (mut bridge, handle) = Bridge::new(mode, Instant::now());
+    handle.set_offered(cfg.features);
+    let hidden = cfg.features.hidden();
+    if !hidden.is_empty() {
+        log_info!(
+            "features not offered (hidden and off): {}",
+            hidden.join(", ")
+        );
+    }
     let state_file = (cfg.state_file != "off").then(|| PathBuf::from(&cfg.state_file));
     match &state_file {
         Some(path) => {
