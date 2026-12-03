@@ -270,10 +270,14 @@ impl ZoneConfig {
     }
 }
 
+/// Most constant zones a system has (register 01 byte 2 is 0–3).
+pub const MAX_CONSTANT_ZONES: u8 = 3;
+
 /// Register 01: zone configuration (JZ7 read).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ZoneInfo {
     pub zones: u8,
+    pub constant_count: u8,
     pub constant_zones: [u8; 3],
     pub filter_clean: bool,
 }
@@ -289,6 +293,9 @@ impl ZoneInfo {
         }
         Ok(ZoneInfo {
             zones: p[1],
+            // Capped rather than rejected: without register 01 the API
+            // answers 503, so one odd byte must not take the system offline.
+            constant_count: p[2].min(MAX_CONSTANT_ZONES),
             constant_zones: [p[3], p[4], p[5]],
             filter_clean: p[6] == 1,
         })
@@ -359,6 +366,17 @@ mod tests {
 
     fn rec(s: &str) -> Record {
         Record::parse(s).unwrap()
+    }
+
+    #[test]
+    fn zone_info_caps_the_constant_zone_count() {
+        let i = ZoneInfo::decode(&rec("0703abcde0120080101000000")).unwrap();
+        assert_eq!((i.zones, i.constant_count), (8, 1));
+        let i = ZoneInfo::decode(&rec("0703abcde0120020300000000")).unwrap();
+        assert_eq!(i.constant_count, 3);
+        // Out of range (spec: 0–3): capped, and the record is still accepted.
+        let i = ZoneInfo::decode(&rec("0703abcde01200207000000ff")).unwrap();
+        assert_eq!(i.constant_count, MAX_CONSTANT_ZONES);
     }
 
     #[test]
