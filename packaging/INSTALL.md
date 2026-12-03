@@ -151,7 +151,9 @@ and the right time zone). The Pi has no battery-backed clock, so quiet night
 only starts once NTP has synchronised the clock; until then the log says
 "clock not synchronised". Everything else works without internet access. Not supported: auto-fan, lights and "things".
 
-Pairing a new or replacement temperature sensor is not supported yet. Keep the original tablet: to pair a sensor, stop the service, plug the tablet back in, pair it there, then unplug it and start the service again. The control box holds the pairing, so ductbridge should then show that zone's temperature: check that it does.
+Temperature sensors: some models take their zone from DIP switches on the sensor and need no pairing. To replace one, set the new sensor's switches to the same zone as the old one; ductbridge plays no part. Each zone should have exactly one sensor set to it: two sensors on the same zone show as a sensor clash (`tempSensorClash`).
+
+Sensors that are paired from the tablet instead cannot be paired with ductbridge yet. Keep the original tablet: to pair a sensor, stop the service, plug the tablet back in, pair it there, then unplug it and start the service again. The control box holds the pairing, so ductbridge should then show that zone's temperature: check that it does.
 
 ## 8. Verify on install day
 
@@ -168,6 +170,19 @@ tablet where you can:
   (the original may turn the unit off).
 - Filter reset: capture what the original tablet sends when you reset the
   filter, so it can be implemented (currently accepted and ignored).
+- Sensor pairing, if your sensors are paired from the tablet rather than set
+  by DIP switches: capture the original tablet pairing a sensor, so pairing
+  can be added to ductbridge.
+
+To capture, run the monitor from step 4 with the original tablet connected,
+save its output, and do the action on the tablet:
+
+```bash
+sudo ductbridge-monitor /dev/serial/by-id/usb-XXXX | tee capture.log
+```
+
+The capture contains your unit's id: share it privately, not in a public
+issue.
 - With the VPN on and Wi-Fi off, the app still finds and controls the system.
 
 ## 9. Use the app away from home
