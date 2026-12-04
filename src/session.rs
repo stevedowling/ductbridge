@@ -49,9 +49,16 @@ pub enum Event {
     WriteConfirmed(Vec<TaggedWrite>),
     /// A frame with a bad checksum was received and ignored.
     BadChecksum(String),
-    /// A legacy XML reply (e.g. `<?xml …?><iZS10.3><request>…`), passed
-    /// through untouched.
+    /// A legacy XML reply (e.g. `<?xml …?><iZS10.3><request>…`) that was
+    /// not otherwise understood, passed through untouched.
     LegacyXml(String),
+    /// The session switched to the legacy XML transport; the reason.
+    LegacyTransport(String),
+    /// A legacy command was sent; `verified` = listed in the spec.
+    LegacyCommand {
+        payload: String,
+        verified: bool,
+    },
 }
 
 /// Key used to merge queued writes and the register mirror.
@@ -100,6 +107,8 @@ pub struct Session {
     unit: Option<(u8, u32)>,
     mirror: HashMap<RegKey, Record>,
     events: Vec<Event>,
+    /// Set once the box turned out to speak only the legacy XML channel.
+    legacy: Option<crate::legacy::Channel>,
 }
 
 impl Default for Session {
@@ -124,6 +133,7 @@ impl Session {
             unit: None,
             mirror: HashMap::new(),
             events: Vec::new(),
+            legacy: None,
         }
     }
 
@@ -151,6 +161,14 @@ impl Session {
     /// queued write is simply superseded (no event): its tag's submission
     /// lives on in the newer one.
     pub fn queue_tagged(&mut self, record: Record, tag: u64) {
+        if let Some(ch) = self.legacy.as_mut() {
+            ch.submit(
+                TaggedWrite { record, tag },
+                self.mirror.get(&key_of(&record)),
+            );
+            self.drain_legacy();
+            return;
+        }
         let k = key_of(&record);
         self.queue.retain(|q| key_of(&q.record) != k);
         self.queue.push_back(TaggedWrite { record, tag });
@@ -160,6 +178,9 @@ impl Session {
     /// in-flight `setCAN` first, then the queue. Used when the session is
     /// replaced, so the caller can carry them over.
     pub fn take_pending_writes(&mut self) -> Vec<TaggedWrite> {
+        if let Some(ch) = self.legacy.as_mut() {
+            return ch.take_pending_writes();
+        }
         let mut out: Vec<TaggedWrite> = self.in_flight.take().map(|f| f.writes).unwrap_or_default();
         out.extend(self.queue.drain(..));
         out
@@ -179,6 +200,9 @@ impl Session {
     /// Handle one frame. Returns the payload to send if this was a `Ping`.
     pub fn on_frame(&mut self, f: &Frame) -> Option<String> {
         let p = f.payload.as_str();
+        if self.legacy.is_some() {
+            return self.on_legacy_frame(f);
+        }
         if p == "Ping" {
             return self.on_ping();
         }
@@ -190,11 +214,104 @@ impl Session {
             self.can2_busy = true;
             self.answered();
         } else if is_legacy_xml(p) {
-            self.events.push(Event::LegacyXml(f.payload.clone()));
-            self.answered();
+            let req = crate::legacy::request(p);
+            if self.phase == Phase::Negotiating && req == Some("getSystemData") {
+                self.switch_to_legacy(p, "the control box answered getSystemData in XML");
+            } else if self.phase != Phase::Negotiating && req == Some("Unknown") {
+                self.switch_to_legacy(
+                    p,
+                    "the control box answered setCAN with <request>Unknown</request>",
+                );
+            } else {
+                self.events.push(Event::LegacyXml(f.payload.clone()));
+                self.answered();
+            }
         }
         // Echoes of our own frames and anything unknown are ignored.
         None
+    }
+
+    /// Is the legacy XML transport in use?
+    pub fn is_legacy(&self) -> bool {
+        self.legacy.is_some()
+    }
+
+    /// The box only speaks the legacy XML channel: switch to it for the rest
+    /// of the session. Register writes still queued are carried over.
+    fn switch_to_legacy(&mut self, xml: &str, why: &str) {
+        let unit = crate::legacy::unit_for(xml);
+        let mut carried: Vec<TaggedWrite> = self.take_pending_writes();
+        // The session's own register-channel writes (flushes, acks) are
+        // meaningless here.
+        carried.retain(|w| w.tag != 0);
+        self.pending_ack = None;
+        self.can2_busy = false;
+        self.legacy = Some(crate::legacy::Channel::new(unit));
+        self.events.push(Event::LegacyTransport(why.to_string()));
+        self.on_legacy_reply(xml);
+        self.set_phase(Phase::Steady);
+        for w in carried {
+            self.queue_tagged(w.record, w.tag);
+        }
+    }
+
+    fn on_legacy_frame(&mut self, f: &Frame) -> Option<String> {
+        if f.payload == "Ping" {
+            if !f.crc_ok {
+                return None;
+            }
+            let out = self.legacy.as_mut().map(|ch| ch.on_ping());
+            self.drain_legacy();
+            return out;
+        }
+        if !f.crc_ok {
+            self.events.push(Event::BadChecksum(f.payload.clone()));
+        } else if crate::legacy::is_xml(&f.payload) {
+            self.on_legacy_reply(&f.payload);
+        }
+        // Our own commands read back, and anything else, are ignored.
+        None
+    }
+
+    fn on_legacy_reply(&mut self, xml: &str) {
+        let Some(ch) = self.legacy.as_mut() else {
+            return;
+        };
+        let recs = ch.on_reply(xml, &self.mirror);
+        if recs.is_empty() && !crate::legacy::is_refused(xml) {
+            let known = matches!(
+                crate::legacy::request(xml),
+                Some("getSystemData" | "getZoneData" | "setSystemData" | "setZoneData")
+            );
+            if !known {
+                self.events.push(Event::LegacyXml(xml.to_string()));
+            }
+        }
+        for r in recs {
+            if r.register == 0x05 && !self.unit_confirmed {
+                self.unit = Some((r.unit_type, r.uid));
+                self.unit_confirmed = true;
+            }
+            self.mirror.insert(key_of(&r), r);
+            self.events.push(Event::Register(r));
+        }
+        self.drain_legacy();
+    }
+
+    fn drain_legacy(&mut self) {
+        let Some(ch) = self.legacy.as_mut() else {
+            return;
+        };
+        for o in std::mem::take(&mut ch.outcomes) {
+            self.events.push(match o {
+                crate::legacy::Outcome::Confirmed(v) => Event::WriteConfirmed(v),
+                crate::legacy::Outcome::Dropped(v) => Event::WriteDropped(v),
+                crate::legacy::Outcome::Sent(c) => Event::LegacyCommand {
+                    verified: c.verified(),
+                    payload: c.payload,
+                },
+            });
+        }
     }
 
     /// The box has answered a negotiation request.
@@ -347,8 +464,7 @@ impl Session {
 /// `<?xml version="1.0" encoding="UTF-8" ?><iZS10.3><request>getSystemData…`
 /// in reply to `getSystemData`; the spec's examples start at `<request>`.
 fn is_legacy_xml(p: &str) -> bool {
-    let p = p.trim_start();
-    p.starts_with("<?xml") || p.starts_with("<request>") || p.contains("<request>")
+    crate::legacy::is_xml(p)
 }
 
 #[cfg(test)]
@@ -401,32 +517,111 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_xml_reply_ends_negotiation() {
-        // Shape of a real box's reply (firmware 6.2), placeholder values.
-        let xml = concat!(
-            r#"<?xml version="1.0" encoding="UTF-8" ?><iZS10.3>"#,
-            "<request>getSystemData</request><mac>000000abcdef</mac>",
-            "<authenticated>1</authenticated><system><type>14</type>",
-            "<CBrev>6.2</CBrev></system></iZS10.3>"
+    fn an_xml_system_reply_switches_to_the_legacy_transport() {
+        let sys = crate::legacy::tests::SYSTEM;
+        let mut s = Session::new();
+        assert_eq!(ping(&mut s).as_deref(), Some("getSystemData"));
+        s.on_frame(&frame(sys));
+        assert!(s.is_legacy());
+        assert_eq!(s.phase(), Phase::Steady);
+        let ev = s.drain_events();
+        assert!(ev.iter().any(|e| matches!(e, Event::LegacyTransport(_))));
+        assert!(ev
+            .iter()
+            .any(|e| matches!(e, Event::Register(r) if r.register == 0x05 && r.uid == 0xabcde)));
+        assert_eq!(s.unit(), Some((0x07, 0xabcde)));
+        // Polls the zones next, never setCAN.
+        assert_eq!(ping(&mut s).as_deref(), Some("getZoneData?zone=1"));
+        s.on_frame(&frame(&crate::legacy::tests::zone(
+            1, 1, "24.0", "25.9", 48,
+        )));
+        assert!(s
+            .drain_events()
+            .iter()
+            .any(|e| matches!(e, Event::Register(r) if r.register == 0x03)));
+        // The spec's bare form also counts.
+        let mut s = Session::new();
+        s.on_frame(&frame("<request>getSystemData</request>"));
+        assert!(s.is_legacy());
+        // Other XML only ends negotiation (register transport).
+        let mut s = Session::new();
+        s.on_frame(&frame("<request>somethingElse</request>"));
+        assert!(!s.is_legacy());
+        assert_eq!(s.phase(), Phase::Flushing);
+        assert_eq!(
+            ping(&mut s).as_deref(),
+            Some("setCAN 0701000000600000000000000")
         );
-        for reply in [xml, "<request>getSystemData</request>"] {
-            let mut s = Session::new();
-            assert_eq!(ping(&mut s).as_deref(), Some("getSystemData"));
-            s.on_frame(&frame(reply));
-            assert_eq!(s.phase(), Phase::Flushing, "{reply}");
-            assert!(s
-                .drain_events()
-                .iter()
-                .any(|e| matches!(e, Event::LegacyXml(_))));
-            assert_eq!(
-                ping(&mut s).as_deref(),
-                Some("setCAN 0701000000600000000000000")
-            );
-        }
         // Anything else does not end negotiation.
         let mut s = Session::new();
         s.on_frame(&frame("hello"));
         assert_eq!(s.phase(), Phase::Negotiating);
+    }
+
+    #[test]
+    fn set_can_answered_unknown_switches_to_legacy() {
+        let mut s = Session::new();
+        s.on_frame(&frame("CAN2 in use"));
+        assert_eq!(
+            ping(&mut s).as_deref(),
+            Some("setCAN 0701000000600000000000000")
+        );
+        s.on_frame(&frame(
+            "<?xml version=\"1.0\" ?><iZS10.3><request>Unknown</request><mac>0000000abcde</mac><ack>0</ack></iZS10.3>",
+        ));
+        assert!(s.is_legacy());
+        assert_eq!(s.phase(), Phase::Steady);
+        // The register flush is not carried over; polling starts.
+        assert_eq!(ping(&mut s).as_deref(), Some("getSystemData"));
+    }
+
+    #[test]
+    fn legacy_writes_go_out_as_commands_and_are_confirmed() {
+        let mut s = Session::new();
+        s.on_frame(&frame(crate::legacy::tests::SYSTEM));
+        s.drain_events();
+        let cur = *s.mirror().get(&(0x07, 0xabcde, 0x05, 0)).unwrap();
+        let mut p = cur.payload;
+        p[0] = 1; // on
+        s.queue_tagged(
+            Record {
+                dest: 0x01,
+                payload: p,
+                ..cur
+            },
+            7,
+        );
+        assert_eq!(ping(&mut s).as_deref(), Some("setSystemData?airconOnOff=1"));
+        assert!(s
+            .drain_events()
+            .iter()
+            .any(|e| matches!(e, Event::LegacyCommand { verified: true, .. })));
+        s.on_frame(&frame(
+            &crate::legacy::tests::SYSTEM
+                .replace("<airconOnOff>0<", "<airconOnOff>1<")
+                .replace("getSystemData", "setSystemData"),
+        ));
+        let ev = s.drain_events();
+        assert!(ev
+            .iter()
+            .any(|e| matches!(e, Event::WriteConfirmed(v) if v[0].tag == 7)));
+        assert!(ev
+            .iter()
+            .any(|e| matches!(e, Event::Register(r) if r.register == 0x05 && r.payload[0] == 1)));
+        // Carried writes survive into a new session's take.
+        let mut p2 = p;
+        p2[2] = 3;
+        s.queue_tagged(
+            Record {
+                dest: 0x01,
+                payload: p2,
+                ..cur
+            },
+            8,
+        );
+        let carried = s.take_pending_writes();
+        assert_eq!(carried.len(), 1);
+        assert_eq!(carried[0].tag, 8);
     }
 
     #[test]
