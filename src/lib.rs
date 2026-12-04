@@ -17,6 +17,7 @@ pub mod crc;
 pub mod features;
 pub mod frame;
 pub mod http;
+pub mod legacy;
 pub mod log;
 pub mod probe;
 pub mod record;

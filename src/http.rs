@@ -113,6 +113,18 @@ pub fn route(
             }
             (200, api::ack(name, &result).to_string())
         }
+        "/ductbridge/status" => {
+            let st = handle.snapshot();
+            let body = json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "mode": format!("{:?}", st.mode),
+                "phase": st.phase.map(|p| format!("{p:?}")),
+                "transport": if st.legacy { "legacy-xml" } else { "register" },
+                "unit": st.unit.map(|(t, u)| format!("{t:02x}:{u:05x}")),
+                "pings": st.stats.pings,
+            });
+            (200, body.to_string())
+        }
         p @ ("/setLights" | "/setThings") => {
             let name = &p[1..];
             let r = Err(format!("{name} is not supported"));
@@ -314,6 +326,10 @@ mod tests {
 
         assert_eq!(get(addr, "/setLights?json={}").1["ack"], false);
         assert_eq!(get(addr, "/nope").0, 404);
+        let (status, s) = get(addr, "/ductbridge/status");
+        assert_eq!(status, 200);
+        assert_eq!(s["transport"], "register");
+        assert_eq!(s["version"], env!("CARGO_PKG_VERSION"));
     }
 
     #[test]

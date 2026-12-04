@@ -45,6 +45,8 @@ src/state.rs      persisted tablet-side state (names, timers, features), atomic 
 src/features.rs   timers, climate control, MyAuto, quiet night (pure: snapshot+time → Plan)
 src/sim.rs        simulated control box (pure SimBox + SimLink) for --simulate
 src/probe.rs      read-only probe of a legacy XML box (--probe FILE; pure + scrub)
+src/legacy.rs     legacy XML transport: XML replies → register records, register
+                  writes → setSystemData/setZoneData commands, poll/command channel
 src/config.rs     defaults < config file < CLI (pure; file reader injected)
 src/log.rs        levelled stderr logging; journald priorities under systemd
 src/lib.rs        module wiring + describe() for logs
@@ -126,18 +128,13 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 144 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 157 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
-  It answers `getSystemData` with `<?xml …?><iZS10.3><request>getSystemData
-  </request>…` (flat tags) and every `setCAN` with `<request>Unknown
-  </request><ack>0</ack>`, so the register transport cannot drive it. It
-  Pings about every 100 ms while no tablet answers. Next: a second (legacy
-  XML) transport, chosen per session; step 0 is `ductbridge --probe FILE`
-  (read-only `getSystemData`, `getZoneData?zone=1..10`, `getClock`, one per
-  Ping slot, max 3 tries each; writes a scrubbed FILE and a private
-  FILE.raw). Its replies become the test fixtures. Write commands beyond
-  aa_interop `05-commands.md` must be confirmed on a real box before use.
+  It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
+  and Pings about every 100 ms. Two transports now, chosen per session (see
+  "Legacy XML transport" below). `ductbridge --probe FILE` records a box's
+  replies to read-only polls (scrubbed FILE + private FILE.raw).
 
 Bridge behaviour worth knowing (beyond the session rules above):
 
@@ -290,6 +287,41 @@ control must not depend on the internet).
   both payloads for the step's zone) or the transition is discarded. Climate control and MyAuto wait while a
   transition is in progress. Saved/transition payloads are range-checked
   on load (invalid ones discarded).
+
+### Legacy XML transport
+
+`src/legacy.rs`, driven by `Session` once the box turns out to be legacy:
+a `getSystemData` reply in XML during negotiation, or a `setCAN` answered
+`<request>Unknown</request>` (warned once; the register flush is dropped,
+client writes carried over). The session then goes Steady and:
+
+- Polls `getSystemData`, then `getZoneData?zone=1..numberOfZones`, one per
+  Ping slot, round and round (zones only once the zone count is known).
+- Translates replies into the register records the rest of the code reads,
+  under unit `07:<last 5 hex of <mac>>`: 05 (airconOnOff, mode, fanSpeed,
+  centralDesiredTemp, unitControlTempsSetting = MyZone, FAstatus,
+  systemID), 01 (numberOfZones, numberofConstantZones, zsConstantZone1-3,
+  filterCleanWarning), 06 (CBrev), 08 (airConErrorCode), 03 (setting,
+  userPercentSetting, hasClimateControl → sensor type 1, desiredTemp,
+  actualTemp) and 04 (min/maxDamper, motionCurrentState, error bits from
+  tempSensorClash/hasLowBatt, RFstrength). A missing tag keeps the last
+  value. Reply shapes are fixtures from the real box (`legacy::tests`).
+- Turns each register write into one command per changed field
+  (`setSystemData?airconOnOff|mode|fanSpeed|centralDesiredTemp|
+  unitControlTempsSetting|FAstatus=…`, `setZoneData?zone=N&zoneSetting|
+  userPercentSetting|desiredTemp=…`; temperatures with one decimal),
+  merged per field (latest wins), one per slot ahead of polls. Confirmed by
+  a reply with the same `<request>` and no `<ack>0</ack>`; `<ack>0</ack>`
+  drops it at once; unanswered → resent up to 3 times, then dropped. A
+  write is confirmed when all its commands are. Installer-only settings
+  (zone counts, constant zones, activation, PIN, dealer phone, dampers,
+  clock, schedules, systemID) can never be sent (`is_forbidden`).
+- Only `airconOnOff`, `mode` and `zoneSetting` are in the spec; the others
+  log "(unverified command)" until confirmed on a real box.
+- Zone names stay tablet-side (state file / config); the box's are
+  placeholders like "ZONE 1". The box reports `tempSensorClash` 0 where
+  the original tablet showed a clash: the tablet works that out itself.
+- `GET /ductbridge/status`: version, mode, phase, transport, unit, pings.
 
 ### Simulator
 

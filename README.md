@@ -21,6 +21,7 @@ box.
 | Register records (25 hex chars) | Done |
 | Typed registers 01, 03, 05, 06, 07, 08, 0a | Done, with range checks |
 | Session state machine | Done (pure logic, no I/O): negotiate, two-phase flush, `ackCAN 1`/`0`, resend until `getCAN 1` (max 3), max 25 records per `setCAN`, firmware ack, quiet while `CAN2 in use` |
+| Legacy XML transport | Done, for older control boxes that answer `setCAN` with `<request>Unknown</request>` (detected automatically). Polls `getSystemData`/`getZoneData` and sends `setSystemData`/`setZoneData`. Reading, on/off, mode and zone open/close follow the published protocol; fan, setpoints, damper %, MyZone and fresh air are not confirmed on a real box yet. `ductbridge --probe FILE` records a box's replies (read-only) |
 | `ductbridge-monitor` | Done. Listen-only; never transmits |
 | `ductbridge` bus daemon | Done. Listen-only by default; `--active` replaces the tablet. Reconnects to the serial port, tracks units online/offline, logs every frame at debug level. See [packaging/INSTALL.md](packaging/INSTALL.md) |
 | Local HTTP API on port 2025 | Done. `getSystemData` and `setAircon` (aircon on/off, mode, fan, setpoint, MyZone, fresh air; zone open/close, damper %, setpoint). Tested with the `advantage_air` Python client used by Home Assistant; discovery fields for the official phone app |

@@ -115,6 +115,8 @@ pub struct BusState {
     pub app_version: u64,
     /// Tablet-side features offered to apps (config, set at startup).
     pub offered: crate::features::Offered,
+    /// The control box only speaks the legacy XML channel (this session).
+    pub legacy: bool,
     pub stats: Stats,
 }
 
@@ -195,6 +197,7 @@ impl BusState {
             app: AppState::default(),
             app_version: 0,
             offered: crate::features::Offered::default(),
+            legacy: false,
             stats: Stats::default(),
         }
     }
@@ -428,7 +431,14 @@ pub struct Bridge {
 }
 
 fn is_tablet_frame(p: &str) -> bool {
-    p.starts_with("setCAN") || p.starts_with("ackCAN") || p == "getSystemData"
+    p.starts_with("setCAN")
+        || p.starts_with("ackCAN")
+        || p == "getSystemData"
+        // Legacy XML channel commands.
+        || p.starts_with("getZoneData")
+        || p.starts_with("setSystemData")
+        || p.starts_with("setZoneData")
+        || p == "getClock"
 }
 
 impl Bridge {
@@ -683,8 +693,19 @@ impl Bridge {
                 }
                 Event::BadChecksum(p) => log_debug!("ignored frame with bad checksum: {p}"),
                 Event::LegacyXml(x) => {
-                    log_info!("control box answered with legacy XML ({} bytes)", x.len());
+                    log_info!("control box sent unexpected XML ({} bytes)", x.len());
                     log_debug!("legacy XML: {x}");
+                }
+                Event::LegacyTransport(why) => {
+                    log_warn!("using the legacy XML transport: {why}");
+                    st.legacy = true;
+                }
+                Event::LegacyCommand { payload, verified } => {
+                    if verified {
+                        log_info!("legacy command: {payload}");
+                    } else {
+                        log_info!("legacy command: {payload} (unverified command)");
+                    }
                 }
             }
         }
@@ -774,6 +795,72 @@ mod tests {
     use super::*;
     use crate::registers::{flush, ZoneState};
     use std::collections::VecDeque;
+
+    /// Decode the single payload in a reply slot.
+    fn slot(out: Option<Vec<u8>>) -> String {
+        let mut d = Decoder::new();
+        d.push(&out.expect("expected a reply"));
+        d.next_frame().unwrap().payload
+    }
+
+    #[test]
+    fn legacy_box_end_to_end() {
+        use crate::api::{self, ApiInfo};
+        use crate::legacy::tests::{zone, SYSTEM};
+        let t = Instant::now();
+        let (mut b, h) = Bridge::new(TxMode::Active, t);
+        assert_eq!(slot(b.on_bytes(&encode("Ping"), t)), "getSystemData");
+        assert_eq!(b.on_bytes(&encode(SYSTEM), t), None);
+        for n in 1..=8u8 {
+            assert_eq!(
+                slot(b.on_bytes(&encode("Ping"), t)),
+                format!("getZoneData?zone={n}")
+            );
+            let setting = u8::from(n >= 6);
+            b.on_bytes(&encode(&zone(n, setting, "23.0", "25.5", 40 + n)), t);
+        }
+        // Back to the system poll; never a setCAN.
+        assert_eq!(slot(b.on_bytes(&encode("Ping"), t)), "getSystemData");
+
+        let st = h.snapshot();
+        assert_eq!(st.phase, Some(Phase::Steady));
+        assert!(st.legacy);
+        let d = api::system_data(&st, &ApiInfo::default(), t).unwrap();
+        let ac = &d["aircons"]["ac1"];
+        assert_eq!(ac["info"]["uid"], "abcde");
+        assert_eq!(ac["info"]["state"], "off");
+        assert_eq!(ac["info"]["mode"], "cool");
+        assert_eq!(ac["info"]["myZone"], 6);
+        assert_eq!(ac["info"]["noOfZones"], 8);
+        assert_eq!(ac["zones"].as_object().unwrap().len(), 8);
+        assert_eq!(ac["zones"]["z06"]["state"], "open");
+        assert_eq!(ac["zones"]["z01"]["state"], "close");
+        assert_eq!(ac["zones"]["z01"]["measuredTemp"], 25.5);
+        assert_eq!(ac["zones"]["z03"]["rssi"], 43);
+
+        // An app turns the unit on at high fan and opens zone 2.
+        let q =
+            r#"json={"ac1":{"info":{"state":"on","fan":"high"},"zones":{"z02":{"state":"open"}}}}"#;
+        h.submit(t, |st| api::set_aircon(q, st, t)).unwrap();
+        let sent: Vec<String> = (0..3)
+            .map(|_| {
+                let s = slot(b.on_bytes(&encode("Ping"), t));
+                // Each command is answered (the box echoes the request).
+                let req = s.split('?').next().unwrap().to_string();
+                b.on_bytes(&encode(&format!("<request>{req}</request>")), t);
+                s
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                "setSystemData?airconOnOff=1",
+                "setSystemData?fanSpeed=3",
+                "setZoneData?zone=2&zoneSetting=1",
+            ]
+        );
+        assert!(slot(b.on_bytes(&encode("Ping"), t)).starts_with("get"));
+    }
 
     /// In-memory link: replays scripted reads, records writes, and can echo
     /// writes back like a half-duplex RS-485 adapter.
