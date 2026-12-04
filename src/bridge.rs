@@ -682,7 +682,10 @@ impl Bridge {
                     }
                 }
                 Event::BadChecksum(p) => log_debug!("ignored frame with bad checksum: {p}"),
-                Event::LegacyXml(x) => log_info!("legacy XML from control box: {x}"),
+                Event::LegacyXml(x) => {
+                    log_info!("control box answered with legacy XML ({} bytes)", x.len());
+                    log_debug!("legacy XML: {x}");
+                }
             }
         }
     }

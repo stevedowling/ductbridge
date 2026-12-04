@@ -49,7 +49,8 @@ pub enum Event {
     WriteConfirmed(Vec<TaggedWrite>),
     /// A frame with a bad checksum was received and ignored.
     BadChecksum(String),
-    /// A legacy XML reply (`<request>…`), passed through untouched.
+    /// A legacy XML reply (e.g. `<?xml …?><iZS10.3><request>…`), passed
+    /// through untouched.
     LegacyXml(String),
 }
 
@@ -188,7 +189,7 @@ impl Session {
         } else if p.starts_with("CAN2 in use") {
             self.can2_busy = true;
             self.answered();
-        } else if p.starts_with("<request>") {
+        } else if is_legacy_xml(p) {
             self.events.push(Event::LegacyXml(f.payload.clone()));
             self.answered();
         }
@@ -342,6 +343,14 @@ impl Session {
     }
 }
 
+/// A legacy XML reply from the box. Observed on a real box (firmware 6.2):
+/// `<?xml version="1.0" encoding="UTF-8" ?><iZS10.3><request>getSystemData…`
+/// in reply to `getSystemData`; the spec's examples start at `<request>`.
+fn is_legacy_xml(p: &str) -> bool {
+    let p = p.trim_start();
+    p.starts_with("<?xml") || p.starts_with("<request>") || p.contains("<request>")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,6 +398,35 @@ mod tests {
         assert_eq!(s.mirror().len(), 3);
         // Steady state: empty poll.
         assert_eq!(ping(&mut s).as_deref(), Some("setCAN "));
+    }
+
+    #[test]
+    fn a_legacy_xml_reply_ends_negotiation() {
+        // Shape of a real box's reply (firmware 6.2), placeholder values.
+        let xml = concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" ?><iZS10.3>"#,
+            "<request>getSystemData</request><mac>000000abcdef</mac>",
+            "<authenticated>1</authenticated><system><type>14</type>",
+            "<CBrev>6.2</CBrev></system></iZS10.3>"
+        );
+        for reply in [xml, "<request>getSystemData</request>"] {
+            let mut s = Session::new();
+            assert_eq!(ping(&mut s).as_deref(), Some("getSystemData"));
+            s.on_frame(&frame(reply));
+            assert_eq!(s.phase(), Phase::Flushing, "{reply}");
+            assert!(s
+                .drain_events()
+                .iter()
+                .any(|e| matches!(e, Event::LegacyXml(_))));
+            assert_eq!(
+                ping(&mut s).as_deref(),
+                Some("setCAN 0701000000600000000000000")
+            );
+        }
+        // Anything else does not end negotiation.
+        let mut s = Session::new();
+        s.on_frame(&frame("hello"));
+        assert_eq!(s.phase(), Phase::Negotiating);
     }
 
     #[test]
