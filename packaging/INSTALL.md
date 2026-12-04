@@ -107,12 +107,10 @@ transmits.
 Some control boxes only understand the older XML commands. ductbridge detects
 this by itself and logs "using the legacy XML transport". `curl
 http://localhost:2025/ductbridge/status` then shows `"transport":
-"legacy-xml"`. Reading the system, and turning it on and off, changing the mode
-and opening or closing zones, follow the published protocol. Fan speed,
-setpoints, damper percentages, MyZone and fresh air use commands that are not
-confirmed yet: the log marks each one "(unverified command)" when it is sent.
-Try each once from the app and check that the system follows; tell us what
-happens.
+"legacy-xml"`. Reading the system, on/off, fan speed, setpoints, zone open/close,
+damper percentages and MyZone have been confirmed on a real box. Changing the
+mode follows the published protocol. Only fresh air is not confirmed yet: the
+log marks it "(unverified command)" when it is sent.
 
 To report what an unsupported box says, run the read-only probe once, with the
 original tablet unplugged and the service stopped:

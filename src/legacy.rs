@@ -12,9 +12,10 @@
 //! Reply shapes are from a real box (firmware 6.2, `iZS10.3`), captured with
 //! `ductbridge --probe`: system values under `<unitcontrol>` and
 //! `<zs103TechSettings>`, each zone's under `<zoneN>`, and `<ack>0</ack>` for
-//! a refused request. Commands other than `airconOnOff`, `mode` and
-//! `zoneSetting` (the ones the spec lists) are unverified until confirmed on
-//! a real box; they are logged as such when sent.
+//! a refused request. `airconOnOff`, `mode` and `zoneSetting` are
+//! in the spec; `fanSpeed`, `centralDesiredTemp`, `unitControlTempsSetting`,
+//! `desiredTemp` and `userPercentSetting` were observed working on a real
+//! box. `FAstatus` is still unverified and logged as such when sent.
 //!
 //! Pure: no I/O.
 
@@ -247,11 +248,24 @@ impl Command {
         self.payload.split('?').next().unwrap_or("")
     }
 
-    /// Listed in aa_interop `05-commands.md`; the rest are unverified.
+    /// Listed in aa_interop `05-commands.md`, or observed working on a real
+    /// box (firmware 6.2: the box applied it and reported the new value).
+    /// Only `FAstatus` (fresh air) is still unverified.
     pub fn verified(&self) -> bool {
-        ["airconOnOff=", "mode=", "zoneSetting="]
-            .iter()
-            .any(|f| self.payload.contains(f))
+        [
+            // aa_interop spec
+            "airconOnOff=",
+            "mode=",
+            "zoneSetting=",
+            // observed on a real box
+            "fanSpeed=",
+            "centralDesiredTemp=",
+            "unitControlTempsSetting=",
+            "desiredTemp=",
+            "userPercentSetting=",
+        ]
+        .iter()
+        .any(|f| self.payload.contains(f))
     }
 }
 
@@ -692,6 +706,12 @@ pub(crate) mod tests {
         let c = commands_for(&status(p), Some(&cur)).unwrap();
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].payload, "setSystemData?centralDesiredTemp=24.0");
+        assert!(c[0].verified());
+        // Fresh air has not been seen working on a real box yet.
+        let mut p = cur.payload;
+        p[5] = 2;
+        let c = commands_for(&status(p), Some(&cur)).unwrap();
+        assert_eq!(c[0].payload, "setSystemData?FAstatus=2");
         assert!(!c[0].verified());
     }
 

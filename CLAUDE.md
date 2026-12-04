@@ -316,8 +316,12 @@ client writes carried over). The session then goes Steady and:
   write is confirmed when all its commands are. Installer-only settings
   (zone counts, constant zones, activation, PIN, dealer phone, dampers,
   clock, schedules, systemID) can never be sent (`is_forbidden`).
-- Only `airconOnOff`, `mode` and `zoneSetting` are in the spec; the others
-  log "(unverified command)" until confirmed on a real box.
+- In the spec: `airconOnOff`, `mode`, `zoneSetting`. Observed working on
+  the real box (it applied each and reported the new value): `fanSpeed`,
+  `centralDesiredTemp`, `unitControlTempsSetting`, zone `desiredTemp`,
+  `userPercentSetting`, and `airconOnOff=0` / `zoneSetting=0|1`. Only
+  `FAstatus` (fresh air; that box has none) still logs "(unverified
+  command)". `mode` is from the spec, not yet exercised on a real box.
 - Zone names stay tablet-side (state file / config); the box's are
   placeholders like "ZONE 1". The box reports `tempSensorClash` 0 where
   the original tablet showed a clash: the tablet works that out itself.
