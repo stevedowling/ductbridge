@@ -42,6 +42,10 @@ Options:
       --listen-only      never transmit (default)
       --active           answer the control box's Pings (replaces the tablet)
       --simulate         use a simulated control box instead of the serial port
+      --probe FILE       read-only probe of a legacy (XML) control box: send
+                         getSystemData, getZoneData and getClock once each,
+                         save the replies to FILE (scrubbed) and FILE.raw,
+                         then exit. Transmits: unplug the original tablet
       --log-level LEVEL  error, warn, info or debug (default info)
   -h, --help             show this help
   -V, --version          show the version
@@ -84,6 +88,8 @@ impl Default for Config {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Run(Box<Config>),
+    /// `--probe FILE`: run the read-only probe and save its report.
+    Probe(Box<Config>, PathBuf),
     Help,
     Version,
 }
@@ -186,6 +192,7 @@ where
 {
     let mut config_path: Option<PathBuf> = None;
     let mut overrides: Vec<(String, String)> = Vec::new();
+    let mut probe: Option<PathBuf> = None;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let (flag, inline) = match a.split_once('=') {
@@ -214,6 +221,7 @@ where
             "--listen-only" => overrides.push(("mode".into(), "listen-only".into())),
             "--active" => overrides.push(("mode".into(), "active".into())),
             "--simulate" => overrides.push(("simulate".into(), "true".into())),
+            "--probe" => probe = Some(value(&flag)?.into()),
             _ => return Err(format!("unknown argument {a:?}\n\n{USAGE}")),
         }
     }
@@ -237,7 +245,10 @@ where
         // or `#` in the value would be misparsed).
         set(&mut cfg, &k, &v).map_err(|e| format!("--{}: {e}", k.replace('_', "-")))?;
     }
-    Ok(Action::Run(Box::new(cfg)))
+    Ok(match probe {
+        Some(out) => Action::Probe(Box::new(cfg), out),
+        None => Action::Run(Box::new(cfg)),
+    })
 }
 
 #[cfg(test)]
@@ -269,6 +280,14 @@ mod tests {
         assert!(!c.simulate);
         assert!(run("--simulate", no_file).unwrap().simulate);
         assert!(run("--simulate=yes", no_file).is_err());
+        match from_args(args("--probe out.txt --port /dev/ttyX"), no_file).unwrap() {
+            Action::Probe(c, out) => {
+                assert_eq!(out, PathBuf::from("out.txt"));
+                assert_eq!(c.port, "/dev/ttyX");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(from_args(args("--probe"), no_file).is_err());
     }
 
     #[test]

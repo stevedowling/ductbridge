@@ -102,6 +102,27 @@ Edit `/etc/ductbridge.conf` to set `port`. The default mode is
 `listen-only`: the daemon learns registers from the tablet's traffic and never
 transmits.
 
+### Older control boxes (XML only)
+
+Some control boxes only understand the older XML commands. In active mode the
+debug log then shows the box answering `setCAN` with
+`<request>Unknown</request>`, and the unit never comes online. ductbridge
+cannot control these boxes yet. To help add support, run the read-only probe
+once, with the original tablet unplugged and the service stopped:
+
+```bash
+sudo systemctl stop ductbridge
+```
+
+```bash
+sudo ductbridge --probe probe.txt
+```
+
+It sends only read requests (`getSystemData`, `getZoneData`, `getClock`), takes
+a few seconds and writes two files: `probe.txt`, with your system's
+identifiers and names replaced (safe to share), and `probe.txt.raw` (keep
+private). Plug the tablet back in afterwards.
+
 ## 6. Go active
 
 1. Copy the original tablet's details into the config first: see [Keep your Home Assistant entities](#keep-your-home-assistant-entities). Then unplug the original tablet.
