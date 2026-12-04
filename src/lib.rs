@@ -18,6 +18,7 @@ pub mod features;
 pub mod frame;
 pub mod http;
 pub mod log;
+pub mod probe;
 pub mod record;
 pub mod registers;
 pub mod session;

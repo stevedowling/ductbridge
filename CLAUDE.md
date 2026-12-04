@@ -44,6 +44,7 @@ src/http.rs       std-only HTTP/1.1 server for the API (parse_request/route pure
 src/state.rs      persisted tablet-side state (names, timers, features), atomic save
 src/features.rs   timers, climate control, MyAuto, quiet night (pure: snapshot+time → Plan)
 src/sim.rs        simulated control box (pure SimBox + SimLink) for --simulate
+src/probe.rs      read-only probe of a legacy XML box (--probe FILE; pure + scrub)
 src/config.rs     defaults < config file < CLI (pure; file reader injected)
 src/log.rs        levelled stderr logging; journald priorities under systemd
 src/lib.rs        module wiring + describe() for logs
@@ -125,11 +126,18 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 136 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 144 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
-- **Nothing has been run against a real control box yet.**
-- Which session dialect the target CB uses is unknown (register-only "CAN2"
-  vs also answering legacy XML). Code must work with register-only.
+- **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
+  It answers `getSystemData` with `<?xml …?><iZS10.3><request>getSystemData
+  </request>…` (flat tags) and every `setCAN` with `<request>Unknown
+  </request><ack>0</ack>`, so the register transport cannot drive it. It
+  Pings about every 100 ms while no tablet answers. Next: a second (legacy
+  XML) transport, chosen per session; step 0 is `ductbridge --probe FILE`
+  (read-only `getSystemData`, `getZoneData?zone=1..10`, `getClock`, one per
+  Ping slot, max 3 tries each; writes a scrubbed FILE and a private
+  FILE.raw). Its replies become the test fixtures. Write commands beyond
+  aa_interop `05-commands.md` must be confirmed on a real box before use.
 
 Bridge behaviour worth knowing (beyond the session rules above):
 

@@ -144,9 +144,88 @@ fn open(cfg: &Config) -> serialport::Result<Box<dyn serialport::SerialPort>> {
     Ok(port)
 }
 
+/// How long the probe waits for the first Ping, and for completion.
+const PROBE_FIRST_PING: Duration = Duration::from_secs(10);
+const PROBE_MAX: Duration = Duration::from_secs(120);
+
+/// `--probe FILE`: read-only polls of a legacy XML control box. Writes the
+/// scrubbed report to FILE and the raw one to FILE.raw.
+fn probe(cfg: &Config, out: &std::path::Path) -> ExitCode {
+    use ductbridge::bridge::write_chunked;
+    use ductbridge::frame::{encode, Decoder};
+    use ductbridge::probe::Probe;
+    use std::io::Read;
+
+    log::init(cfg.log_level);
+    log_warn!("probe: transmits on the bus; the original tablet must be unplugged");
+    let mut port = match open(cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            log_error!(
+                "cannot open {}: {e} (is the ductbridge service stopped?)",
+                cfg.port
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let started = Instant::now();
+    let mut probe = Probe::new();
+    let mut dec = Decoder::new();
+    let mut buf = [0u8; 512];
+    while !probe.is_done() {
+        let waited = started.elapsed();
+        if (probe.pings() == 0 && waited > PROBE_FIRST_PING) || waited > PROBE_MAX {
+            log_error!(
+                "probe: stopped after {}s, {} Pings",
+                waited.as_secs(),
+                probe.pings()
+            );
+            break;
+        }
+        let n = match port.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(e) => {
+                log_error!("{}: {e}", cfg.port);
+                break;
+            }
+        };
+        dec.push(&buf[..n]);
+        while let Some(f) = dec.next_frame() {
+            log_debug!("rx {}", f.payload);
+            if let Some(cmd) = probe.on_frame(&f) {
+                log_info!("probe: {cmd}");
+                if let Err(e) = write_chunked(&mut port, &encode(&cmd)) {
+                    log_error!("{}: {e}", cfg.port);
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    }
+    let version = env!("CARGO_PKG_VERSION");
+    let raw = std::path::PathBuf::from(format!("{}.raw", out.display()));
+    for (path, scrubbed) in [(out.to_path_buf(), true), (raw, false)] {
+        if let Err(e) = std::fs::write(&path, probe.report(version, scrubbed)) {
+            log_error!("cannot write {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    log_info!(
+        "probe: wrote {} (scrubbed, safe to share) and {}.raw (keep private)",
+        out.display(),
+        out.display()
+    );
+    if probe.is_done() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 fn main() -> ExitCode {
     let cfg = match config::from_args(std::env::args().skip(1), |p| std::fs::read_to_string(p)) {
         Ok(Action::Run(c)) => c,
+        Ok(Action::Probe(c, out)) => return probe(&c, &out),
         Ok(Action::Help) => {
             print!("{}", config::USAGE);
             return ExitCode::SUCCESS;
