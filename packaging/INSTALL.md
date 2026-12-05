@@ -166,6 +166,24 @@ ductbridge also reports `system_id` as `system.mid`, which the original tablet s
 
 For a new setup, add the **Advantage Air** integration with the Pi's address and port 2025. Give the Pi a fixed address (DHCP reservation) first.
 
+### Pi on a separate network (VLAN)
+
+If the Pi sits on a different network from your phones, for example an IoT
+VLAN, the phone app may not find it. It seems to look for the system on its own
+network, and ductbridge does not announce itself. Two ways round it:
+
+- Put the Pi on the network the original tablet was on, ideally at the
+  tablet's old address. The app and Home Assistant then find it as before.
+- Keep the Pi on its own network and let clients reach it at an address on
+  theirs. On the router, add a destination NAT rule for the clients' network
+  that sends TCP port 2025 for a spare address there (the tablet's old address
+  is the obvious choice) to the Pi, and allow that traffic between the two
+  networks in the firewall. Reported working with a UniFi gateway.
+
+Either way, never forward port 2025 from the internet (WAN). The API has no
+password, as on the original tablet: anyone who can reach it can control the
+aircon. For access away from home use a VPN (section 9).
+
 In listen-only mode the API is read-only: `setAircon` answers
 `{"ack": false, "reason": "ductbridge is in listen-only mode"}`.
 
