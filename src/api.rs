@@ -383,7 +383,7 @@ fn all_system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value,
         // Empty, as a tablet with nothing of each kind sends them.
         "myLights": { "lights": {}, "groups": {}, "groupsOrder": [], "system": {} },
         "myThings": { "things": {}, "groups": {}, "groupsOrder": [], "system": {} },
-        "myScenes": app.scenes.for_apps(),
+        "myScenes": app.scenes,
         "snapshots": {},
         "mySensors": { "sensors": {}, "sensorsOrder": [] },
         "myMonitors": { "monitors": {}, "monitorsOrder": [] },
