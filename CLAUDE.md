@@ -264,10 +264,15 @@ control must not depend on the internet).
   mode "myauto" (`ack:false`), and the planner sees it as off
   (`Offered::effective`; a running quiet night ends and restores), but its
   saved setting is kept in the state file.
-- Unit type and MyFan: `info.unitType` = register 02 byte 0 (legacy:
-  `zoneStationHasUnitControl`; the real box reports 25, as its tablet did),
-  omitted until reported; the official app needs it to show Dry and MyFan.
-  MyFan (fan "autoAA") is run by ductbridge, as on the original tablet:
+- Register 02 (aa_interop): `info.unitType` = byte 0 (legacy:
+  `zoneStationHasUnitControl`; the real box reports 25, as its tablet did);
+  `activationCodeStatus` = byte 1 (legacy: `activationCodeStatus`) as the
+  strings the official app expects, 0 `noCode`, 1 `codeEnabled`, 2
+  `expired`, others omitted (1/2 unverified; older docs swapped them);
+  `dbFWRevMajor`/`dbFWRevMinor` = bytes 2–3, register boxes only (no XML
+  tag; the app only shows them). All omitted until the box reports 02.
+  The official app needs `unitType` to show Dry and MyFan.
+- MyFan (fan "autoAA") is run by ductbridge, as on the original tablet:
   the box never gets fan 5 (the real box refused it; the legacy transport
   refuses to send it). The app's options switch it with
   `aaAutoFanModeEnabled` (stored, `AppState::my_fan_enabled`, default off,
@@ -477,6 +482,10 @@ Each logs a line containing "unverified" when it acts.
   box `mode=5` (dry) works and `fanSpeed=5` is refused (hence MyFan is run
   by ductbridge). MyFan's speed choices on a real system: tune
   `AppState::my_fan` from the logged demands.
+- Register box (a friend's newer system, not yet run): compare the original
+  tablet's `getSystemData` info block and a `ductbridge-monitor` capture of
+  register 02 with ductbridge's `unitType`, `activationCodeStatus`,
+  `dbFWRevMajor/Minor` (INSTALL.md "Newer control boxes").
 - Scenes: the app's add/edit/run requests are `setLightScene`/
   `runLightScene` as implemented, and MyWelcome/MyGoodbye stay visible with
   saved custom scenes listed; a scene timer starts it on its days; the stop time turns the

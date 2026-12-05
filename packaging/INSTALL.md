@@ -255,6 +255,24 @@ tablet where you can:
 - Sensor pairing, if your sensors are paired from the tablet rather than set
   by DIP switches: capture the original tablet pairing a sensor, so pairing
   can be added to ductbridge.
+- With the VPN on and Wi-Fi off, the app still finds and controls the system.
+
+### Newer control boxes (register protocol)
+
+ductbridge's register transport has only run against the simulator. On a
+box that answers `CAN2 in use` (not XML), check these first, ideally
+before unplugging the original tablet:
+
+1. Save the original tablet's `getSystemData` (remove names, `mid`, `rid`
+   and anything personal) and compare `aircons.ac1.info` with
+   ductbridge's: `unitType`, `activationCodeStatus`, `dbFWRevMajor` and
+   `dbFWRevMinor` come from register 02.
+2. Run `ductbridge-monitor` (listen-only, tablet connected) for a few
+   minutes and find the register 02 record (`… reg 02`): byte 0 should be
+   the unit type the tablet reports, byte 1 the activation status
+   (0 = `noCode`, 1 = `codeEnabled`, 2 = `expired`; older documents had 1
+   and 2 swapped), bytes 2–3 the firmware major and minor.
+3. Then run ductbridge listen-only, then active, as in steps 4–6.
 
 To capture, run the monitor from step 4 with the original tablet connected,
 save its output, and do the action on the tablet:
@@ -265,7 +283,6 @@ sudo ductbridge-monitor /dev/serial/by-id/usb-XXXX | tee capture.log
 
 The capture contains your unit's id: share it privately, not in a public
 issue.
-- With the VPN on and Wi-Fi off, the app still finds and controls the system.
 
 ## 9. Use the app away from home
 
