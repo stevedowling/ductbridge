@@ -50,6 +50,9 @@ pub struct Offered {
     pub climate_control: bool,
     pub my_auto: bool,
     pub quiet_night: bool,
+    /// MyFan (fan "autoAA", run by the box). Config `myfan`, not part of
+    /// the `features` list.
+    pub my_fan: bool,
 }
 
 impl Default for Offered {
@@ -58,6 +61,7 @@ impl Default for Offered {
             climate_control: true,
             my_auto: true,
             quiet_night: true,
+            my_fan: true,
         }
     }
 }
@@ -72,6 +76,7 @@ impl Offered {
             climate_control: false,
             my_auto: false,
             quiet_night: false,
+            my_fan: true,
         };
         for name in s.split(',').map(str::trim).filter(|n| !n.is_empty()) {
             match name {

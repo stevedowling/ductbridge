@@ -128,7 +128,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 157 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 161 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -196,7 +196,8 @@ PyPI client. Behaviour worth knowing:
 - `setAircon` accepts `{"aircons":{"ac1":…}}` and the Python client's
   `{"ac1":…}`; query parsed leniently (raw or percent-encoded). Writes merge
   over current register values; all-or-nothing; unsupported fields
-  (auto-fan, lights, things) are rejected with `{"ack":false,"reason":…}`.
+  (`aaAutoFanModeEnabled` toggles, lights, things) are rejected with
+  `{"ack":false,"reason":…}`.
   Reply is always HTTP 200 with `ack`. `filterCleanStatus: 0` is accepted
   and only logged (the bus write is not known yet).
 - `setAircon` / `Handle::submit` return a `Plan`: writes plus an optional
@@ -252,6 +253,13 @@ control must not depend on the internet).
   mode "myauto" (`ack:false`), and the planner sees it as off
   (`Offered::effective`; a running quiet night ends and restores), but its
   saved setting is kept in the state file.
+- Unit type and MyFan: `info.unitType` = register 02 byte 0 (legacy:
+  `zoneStationHasUnitControl`; the real box reports 25, as its tablet did),
+  omitted until reported; the official app needs it to show Dry and MyFan.
+  `aaAutoFanModeEnabled: true` unless config `myfan = false` (then
+  `fan: "autoAA"` is refused); `myFanSpeedIsRunning` while the fan is
+  autoAA. MyFan is the box's own (legacy `fanSpeed=5`); the box's answer to
+  it is logged (warn if it reports another speed).
 - Timers: `countDownToOn/Off` minutes (int or numeric string, ≤ 720); at 0
   turn on/off. Setting one does not clear the other (unverified).
 - Climate control (`climateControlModeEnabled`): when on, cool/heat, not
@@ -346,6 +354,8 @@ Each logs a line containing "unverified" when it acts.
 - Quiet night start trigger (on + cooling in the window).
 - Quiet night end: restore only vs also turning the unit off.
 - Filter reset: capture the original tablet's bus write, then implement.
+- Dry and MyFan appear in the app once `unitType` is reported; legacy
+  `mode=5` and `fanSpeed=5` are applied and reported back by the box.
 
 ## Next: milestone 4 — install
 

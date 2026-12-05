@@ -700,6 +700,13 @@ impl Bridge {
                     log_warn!("using the legacy XML transport: {why}");
                     st.legacy = true;
                 }
+                Event::LegacyNote { warn, msg } => {
+                    if warn {
+                        log_warn!("{msg}");
+                    } else {
+                        log_info!("{msg}");
+                    }
+                }
                 Event::LegacyCommand { payload, verified } => {
                     if verified {
                         log_info!("legacy command: {payload}");
@@ -828,6 +835,7 @@ mod tests {
         let d = api::system_data(&st, &ApiInfo::default(), t).unwrap();
         let ac = &d["aircons"]["ac1"];
         assert_eq!(ac["info"]["uid"], "abcde");
+        assert_eq!(ac["info"]["unitType"], 25);
         assert_eq!(ac["info"]["state"], "off");
         assert_eq!(ac["info"]["mode"], "cool");
         assert_eq!(ac["info"]["myZone"], 6);

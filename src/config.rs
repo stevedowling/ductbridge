@@ -17,6 +17,7 @@
 //! aa_service_rev = "14.118"
 //! zone_names = "Living, Kitchen, Bed 1"   # zone 1 first, comma-separated
 //! features = "climate_control, myauto, quiet_night"  # offered to apps; "" for none
+//! myfan = true             # offer MyFan (the box's automatic fan, "autoAA")
 //! ```
 
 use std::io;
@@ -156,7 +157,20 @@ fn set(cfg: &mut Config, key: &str, v: &str) -> Result<(), String> {
                 _ => return Err(format!("simulate {v:?} (true or false)")),
             }
         }
-        "features" => cfg.features = Offered::parse(v)?,
+        "features" => {
+            let my_fan = cfg.features.my_fan;
+            cfg.features = Offered {
+                my_fan,
+                ..Offered::parse(v)?
+            };
+        }
+        "myfan" => {
+            cfg.features.my_fan = match v {
+                "true" => true,
+                "false" => false,
+                _ => return Err(format!("myfan {v:?} (true or false)")),
+            }
+        }
         "system_name" => cfg.api.system_name = v.to_string(),
         "system_id" if v.is_empty() => return Err("system_id must not be empty".into()),
         "system_id" => cfg.api.system_id = v.to_string(),
@@ -368,6 +382,12 @@ mod tests {
         assert_eq!(run("", f).unwrap().features.hidden(), Offered::NAMES);
         let bad = |_: &Path| Ok("features = \"myauto, sleep\"".to_string());
         assert!(run("", bad).unwrap_err().contains("\"sleep\""));
+        let f = |_: &Path| Ok("myfan = false\nfeatures = \"myauto\"".to_string());
+        let o = run("", f).unwrap().features;
+        assert!(!o.my_fan && o.my_auto && !o.quiet_night);
+        assert!(run("", no_file).unwrap().features.my_fan);
+        let bad = |_: &Path| Ok("myfan = yes".to_string());
+        assert!(run("", bad).unwrap_err().contains("myfan"));
         // Replaced by `features` before any release.
         let bad = |_: &Path| Ok("advertise_features = false".to_string());
         assert!(run("", bad).unwrap_err().contains("unknown key"));
