@@ -194,6 +194,70 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
   });
 
+  testWidgets('after a scene, earlier edits stop overriding the report', (
+    tester,
+  ) async {
+    final fake = FakeDuctbridge()..applyWrites = false;
+    final c = AirconController(clientFor(fake));
+    await c.refresh();
+    c.setSetTemp(25);
+    expect(c.data!.aircon.info.setTemp, 25);
+    unawaited(
+      c.runScene(const Scene(id: 'sa', name: 'Evening', builtIn: false)),
+    );
+    await tester.pump(const Duration(seconds: 2));
+    expect(c.data!.aircon.info.setTemp, 24);
+    c.dispose();
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('offline: still scrolls, and a change says why it was not sent', (
+    tester,
+  ) async {
+    final fake = await launch(tester);
+    fake.offline = true;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+    final before = fake.requests.length;
+    await tester.scrollUntilVisible(
+      find.text('Fresh air'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.text('Fresh air'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(SwitchListTile, 'Fresh air'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Not connected to ductbridge'), findsOneWidget);
+    expect(
+      fake.requests.skip(before).where((r) => r.url.path != '/getSystemData'),
+      isEmpty,
+    );
+    await close(tester);
+  });
+
+  testWidgets('smart auto: zones show the shared target, not their own', (
+    tester,
+  ) async {
+    final fake = FakeDuctbridge();
+    final info = ((fake.system['aircons'] as Map)['ac1'] as Map)['info'] as Map;
+    info['mode'] = 'myauto';
+    info['myAutoModeEnabled'] = true;
+    await launch(tester, fake: fake, size: const Size(1280, 800));
+    expect(find.byTooltip('Zone 1: warmer'), findsNothing);
+    expect(find.textContaining('smart auto'), findsNWidgets(2));
+    await close(tester);
+  });
+
+  testWidgets('zone switches are labelled with the zone', (tester) async {
+    final handle = tester.ensureSemantics();
+    await launch(tester, size: const Size(1280, 800));
+    expect(find.bySemanticsLabel(RegExp('Zone 3 open')), findsOneWidget);
+    handle.dispose();
+    await close(tester);
+  });
+
   testWidgets('smart mode fits a 320 px phone', (tester) async {
     final fake = FakeDuctbridge();
     final info = ((fake.system['aircons'] as Map)['ac1'] as Map)['info'] as Map;

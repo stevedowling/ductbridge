@@ -55,6 +55,11 @@ class PendingChanges {
     });
   }
 
+  /// A scene ran after every change made before [mark]: those changes are
+  /// superseded (the scene may have set the same fields), so stop showing
+  /// them. Changes made since [mark] stay.
+  void dropBefore(int mark) => _entries.removeWhere((_, e) => e.gen < mark);
+
   /// The changes as a nested patch, shaped like a `setAircon` body.
   Map<String, Object?> patch() =>
       nest({for (final e in _entries.entries) e.key: e.value.value});

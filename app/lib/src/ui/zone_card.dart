@@ -19,6 +19,7 @@ class ZoneCard extends StatelessWidget {
     required this.zone,
     required this.isMyZone,
     required this.canBeMyZone,
+    this.smartAuto = false,
   });
 
   final AirconController controller;
@@ -30,6 +31,10 @@ class ZoneCard extends StatelessWidget {
   /// Whether the user may pick a zone to drive the unit (cool/heat modes,
   /// not under Smart auto).
   final bool canBeMyZone;
+
+  /// Smart auto sets every sensor zone to its shared targets, so a zone's
+  /// own setpoint cannot be changed then.
+  final bool smartAuto;
 
   @override
   Widget build(BuildContext context) {
@@ -66,12 +71,15 @@ class ZoneCard extends StatelessWidget {
                         size: 20,
                       ),
                     ),
-                  Switch(
-                    value: z.open,
-                    onChanged: (v) {
-                      HapticFeedback.selectionClick();
-                      controller.setZoneOpen(z, v);
-                    },
+                  Semantics(
+                    label: '${z.name} open',
+                    child: Switch(
+                      value: z.open,
+                      onChanged: (v) {
+                        HapticFeedback.selectionClick();
+                        controller.setZoneOpen(z, v);
+                      },
+                    ),
                   ),
                 ],
               ),
@@ -113,7 +121,18 @@ class ZoneCard extends StatelessWidget {
               const Spacer(),
               Opacity(
                 opacity: dim,
-                child: z.hasSensor
+                child: z.hasSensor && smartAuto
+                    ? SizedBox(
+                        height: 40,
+                        child: Center(
+                          child: Text(
+                            'Set ${formatTemp(z.setTemp)} · smart auto',
+                            style: text.labelLarge,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      )
+                    : z.hasSensor
                     ? Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [

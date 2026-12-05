@@ -167,18 +167,25 @@ class AirconController extends ChangeNotifier {
 
   /// Filter reset. Not shown optimistically: ductbridge reports the flag
   /// cleared once the control box has.
-  Future<void> resetFilter() => _sendNow(() async {
-    await client.setAircon({
-      'info': {'filterCleanStatus': 0},
-    });
-    _say('Filter reset sent');
-  });
+  Future<void> resetFilter() => !_ready()
+      ? Future.value()
+      : _sendNow(() async {
+          await client.setAircon({
+            'info': {'filterCleanStatus': 0},
+          });
+          _say('Filter reset sent');
+        });
 
   Future<void> runScene(Scene s) {
+    if (!_ready()) return Future.value();
     // Edits still debouncing go first, so they cannot undo the scene.
     _flush();
+    final mark = _pending.mark();
     return _sendNow(() async {
       await client.runScene(s.id);
+      // The scene supersedes what the user changed before it.
+      _pending.dropBefore(mark);
+      _rebuild();
       _say(s.isUndo ? 'Undone' : '${s.name} started');
     });
   }
@@ -188,8 +195,23 @@ class AirconController extends ChangeNotifier {
 
   // Internals.
 
+  /// Whether a change can be sent now; says why not otherwise. While
+  /// ductbridge is unreachable the screen stays scrollable, so controls
+  /// still respond and land here.
+  bool _ready() {
+    if (canControl) return true;
+    if (_view != null) {
+      _say(
+        _link == LinkState.notReady
+            ? 'ductbridge is not ready yet'
+            : 'Not connected to ductbridge',
+      );
+    }
+    return false;
+  }
+
   void _change(Map<String, Object> fields, {bool debounced = false}) {
-    if (_server == null) return;
+    if (!_ready()) return;
     fields.forEach((p, v) => _outbox[p] = (value: v, gen: _pending.put(p, v)));
     _rebuild();
     _debounceTimer?.cancel();

@@ -169,13 +169,12 @@ class _HomeScreenState extends State<HomeScreen> {
       children: [
         _LinkBanner(controller: c),
         Expanded(
-          child: IgnorePointer(
-            ignoring: !c.canControl,
-            child: AnimatedOpacity(
-              duration: const Duration(milliseconds: 200),
-              opacity: c.canControl ? 1 : 0.5,
-              child: content,
-            ),
+          // Dimmed, but still scrollable and refreshable while
+          // disconnected; changes are refused with a message.
+          child: AnimatedOpacity(
+            duration: const Duration(milliseconds: 200),
+            opacity: c.canControl ? 1 : 0.5,
+            child: content,
           ),
         ),
       ],
@@ -219,6 +218,7 @@ class _ZoneGrid {
               zone: z,
               isMyZone: info.myZone == z.number,
               canBeMyZone: canPick,
+              smartAuto: mode == Mode.myAuto,
             );
           },
         );

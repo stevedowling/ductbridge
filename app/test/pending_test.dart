@@ -105,6 +105,17 @@ void main() {
     expect(p.isEmpty, isTrue);
   });
 
+  test('a scene supersedes changes made before it, not after', () {
+    final p = PendingChanges();
+    p.put('info.setTemp', 25.0);
+    final mark = p.mark();
+    p.put('info.fan', 'high');
+    p.dropBefore(mark);
+    expect(p.patch(), {
+      'info': {'fan': 'high'},
+    });
+  });
+
   test('numbers compare as JSON does', () {
     expect(sameValue(24, 24.0), isTrue);
     expect(sameValue('24', 24), isFalse);
