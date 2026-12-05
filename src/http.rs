@@ -1,6 +1,8 @@
 //! Minimal HTTP/1.1 server for the port-2025 API (std only).
 //!
-//! GET requests only, one request per connection (`Connection: close`).
+//! GET requests for the tablet API, plus small JSON POST bodies for the web
+//! app's login (`/ductbridge/…`, see [`crate::web`]); one request per
+//! connection (`Connection: close`).
 //! The request line is parsed leniently because clients put raw, unescaped
 //! JSON — spaces included — in the query string.
 //!
@@ -20,6 +22,8 @@ use crate::{log_debug, log_info, log_warn};
 
 /// Largest request head accepted.
 pub const MAX_REQUEST: usize = 16 * 1024;
+/// Largest request body accepted (the web app's login forms).
+pub const MAX_BODY: usize = 8 * 1024;
 /// Concurrent connections served; more are refused with 503.
 pub const MAX_CONNECTIONS: usize = 16;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -27,12 +31,38 @@ const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Below the 4 s timeout of the common Python client.
 pub const READY_WAIT: Duration = Duration::from_secs(3);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Request {
     pub method: String,
     pub path: String,
     /// Raw query string, not decoded.
     pub query: String,
+    /// `Cookie` header, raw ("" if none).
+    pub cookie: String,
+    /// `Content-Type` header ("" if none).
+    pub content_type: String,
+    /// Body (`Content-Length` bytes; never logged).
+    pub body: String,
+}
+
+/// A reply: status, content type, body and extra headers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub body: String,
+    pub headers: Vec<(&'static str, String)>,
+}
+
+impl Reply {
+    pub fn json(status: u16, body: impl Into<String>) -> Reply {
+        Reply {
+            status,
+            content_type: "application/json",
+            body: body.into(),
+            headers: Vec::new(),
+        }
+    }
 }
 
 /// Parse a request head. `Ok(None)` means more bytes are needed; `Err`
@@ -61,10 +91,33 @@ pub fn parse_request(buf: &[u8]) -> Result<Option<Request>, (u16, String)> {
         None => rest,
     };
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let header = |name: &str| {
+        head.lines()
+            .skip(1)
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim().to_string())
+    };
+    let len = match header("Content-Length") {
+        None => 0,
+        Some(v) => v
+            .parse::<usize>()
+            .map_err(|_| (400, "bad Content-Length".to_string()))?,
+    };
+    if len > MAX_BODY {
+        return too_large();
+    }
+    let start = end + 4;
+    if buf.len() < start + len {
+        return Ok(None);
+    }
     Ok(Some(Request {
         method: method.to_string(),
         path: path.to_string(),
         query: query.to_string(),
+        cookie: header("Cookie").unwrap_or_default(),
+        content_type: header("Content-Type").unwrap_or_default(),
+        body: String::from_utf8_lossy(&buf[start..start + len]).into_owned(),
     }))
 }
 
@@ -173,23 +226,46 @@ pub fn route(
 }
 
 pub fn response(status: u16, body: &str) -> Vec<u8> {
-    let reason = match status {
-        200 => "OK",
-        400 => "Bad Request",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        413 => "Payload Too Large",
-        _ => "Service Unavailable",
-    };
-    format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )
-    .into_bytes()
+    reply_bytes(&Reply::json(status, body))
 }
 
-fn handle_conn(mut s: TcpStream, handle: &Handle, info: &ApiInfo, ready_wait: Duration) {
+pub fn reply_bytes(r: &Reply) -> Vec<u8> {
+    let reason = match r.status {
+        200 => "OK",
+        302 => "Found",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        _ => "Service Unavailable",
+    };
+    let mut head = format!(
+        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
+        r.status,
+        r.content_type,
+        r.body.len()
+    );
+    for (k, v) in &r.headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    let mut out = head.into_bytes();
+    out.extend_from_slice(r.body.as_bytes());
+    out
+}
+
+fn handle_conn(
+    mut s: TcpStream,
+    handle: &Handle,
+    info: &ApiInfo,
+    web: &crate::web::Web,
+    ready_wait: Duration,
+) {
     // One deadline for the whole request head, so a client trickling bytes
     // cannot hold a connection slot indefinitely.
     let deadline = Instant::now() + IO_TIMEOUT;
@@ -200,15 +276,21 @@ fn handle_conn(mut s: TcpStream, handle: &Handle, info: &ApiInfo, ready_wait: Du
         match parse_request(&buf) {
             Ok(Some(req)) => {
                 log_debug!("http {} {}?{}", req.method, req.path, redact(&req.query));
-                let reply = route(&req, handle, info, ready_wait);
+                let api = |r: &Request| route(r, handle, info, ready_wait);
+                let reply = if crate::web::is_web(&req.path) {
+                    web.route(&req, Instant::now(), api)
+                } else {
+                    let (status, body) = api(&req);
+                    Reply::json(status, body)
+                };
                 // Logged at info so install day shows which app requests are not supported.
-                if matches!(reply.0, 404 | 405) {
+                if matches!(reply.status, 404 | 405) {
                     log_info!("http: unsupported request {:?} {:?}", req.method, req.path);
                 }
                 break reply;
             }
             Ok(None) => {}
-            Err((status, e)) => break (status, json!({"error": e}).to_string()),
+            Err((status, e)) => break Reply::json(status, json!({"error": e}).to_string()),
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() || s.set_read_timeout(Some(left)).is_err() {
@@ -220,17 +302,24 @@ fn handle_conn(mut s: TcpStream, handle: &Handle, info: &ApiInfo, ready_wait: Du
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
         }
     };
-    let _ = s.write_all(&response(reply.0, &reply.1));
+    let _ = s.write_all(&reply_bytes(&reply));
 }
 
 /// Accept connections forever, one thread per connection.
-pub fn serve(listener: TcpListener, handle: Handle, info: ApiInfo) {
-    serve_with(listener, handle, info, READY_WAIT)
+pub fn serve(listener: TcpListener, handle: Handle, info: ApiInfo, web: crate::web::Web) {
+    serve_with(listener, handle, info, web, READY_WAIT)
 }
 
 /// [`serve`] with a custom readiness wait (tests).
-pub fn serve_with(listener: TcpListener, handle: Handle, info: ApiInfo, ready_wait: Duration) {
+pub fn serve_with(
+    listener: TcpListener,
+    handle: Handle,
+    info: ApiInfo,
+    web: crate::web::Web,
+    ready_wait: Duration,
+) {
     let info = Arc::new(info);
+    let web = Arc::new(web);
     let active = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
         let mut s = match conn {
@@ -247,9 +336,10 @@ pub fn serve_with(listener: TcpListener, handle: Handle, info: ApiInfo, ready_wa
             let _ = s.write_all(&response(503, r#"{"error":"busy"}"#));
             continue;
         }
-        let (handle, info, active) = (handle.clone(), info.clone(), active.clone());
+        let (handle, info, web, active) =
+            (handle.clone(), info.clone(), web.clone(), active.clone());
         std::thread::spawn(move || {
-            handle_conn(s, &handle, &info, ready_wait);
+            handle_conn(s, &handle, &info, &web, ready_wait);
             active.fetch_sub(1, Ordering::SeqCst);
         });
     }
@@ -323,7 +413,15 @@ mod tests {
         let info = ApiInfo::default();
         std::thread::spawn({
             let h = h.clone();
-            move || serve_with(listener, h, info, Duration::from_millis(200))
+            move || {
+                serve_with(
+                    listener,
+                    h,
+                    info,
+                    crate::web::Web::off(),
+                    Duration::from_millis(200),
+                )
+            }
         });
 
         // Before the bus has delivered anything: 503 so clients retry.
@@ -348,6 +446,7 @@ mod tests {
             method: "GET".into(),
             path: "/getSystemData".into(),
             query: String::new(),
+            ..Request::default()
         };
         let (_, body) = route(&req, &h, &ApiInfo::default(), Duration::ZERO);
         assert!(body.starts_with('{') && body.ends_with('}'), "{body}");
@@ -443,7 +542,13 @@ mod tests {
             let srv = sc.spawn(move || {
                 let (s, _) = listener.accept().unwrap();
                 let start = Instant::now();
-                handle_conn(s, &h, &ApiInfo::default(), Duration::ZERO);
+                handle_conn(
+                    s,
+                    &h,
+                    &ApiInfo::default(),
+                    &crate::web::Web::off(),
+                    Duration::ZERO,
+                );
                 start.elapsed()
             });
             let mut c = TcpStream::connect(addr).unwrap();
@@ -467,6 +572,7 @@ mod tests {
             method: "GET".into(),
             path: "/getSystemData".into(),
             query: String::new(),
+            ..Request::default()
         };
         let waiter = std::thread::spawn({
             let h = h.clone();
@@ -491,6 +597,7 @@ mod tests {
             method: "GET".into(),
             path: "/setAircon".into(),
             query: r#"json={"ac1":{"info":{"state":"off"}}}"#.into(),
+            ..Request::default()
         };
         let (status, body) = route(&req, &h, &ApiInfo::default(), Duration::ZERO);
         assert_eq!(status, 200);

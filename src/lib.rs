@@ -7,7 +7,8 @@
 //! - [`registers`]: typed register fields
 //! - [`session`]: the tablet's side of the bus conversation
 //! - [`bridge`]: session + link + shared state for the API layer
-//! - [`api`]: the tablet's port-2025 JSON API (pure); [`http`]: its server
+//! - [`api`]: the tablet's port-2025 JSON API (pure); [`http`]: its server;
+//!   [`web`]: the web app at `/ductbridge/` and its login
 //! - [`config`], [`log`]: daemon plumbing
 
 pub mod api;
@@ -27,6 +28,7 @@ pub mod session;
 pub mod settings;
 pub mod sim;
 pub mod state;
+pub mod web;
 
 /// Human-readable one-line description of a record, for logs and the monitor.
 pub fn describe(r: &record::Record) -> String {

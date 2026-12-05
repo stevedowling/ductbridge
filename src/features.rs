@@ -1417,7 +1417,7 @@ mod tests {
         let st = bus(&s(true, MODE_COOL, 23.0, 0), &warm, quiet());
         let p = evaluate(&st, Instant::now(), at(QUIET_START));
         assert!(!p.app.as_ref().is_some_and(|a| a.quiet_night_running));
-        assert!(status_write(&p).map_or(true, |w| w[1] == MODE_COOL));
+        assert!(status_write(&p).is_none_or(|w| w[1] == MODE_COOL));
         // Within 0.5 °C: starts.
         let ok = [
             z(1, true, 100, true, 23.0, Some(23.5)),
@@ -1451,7 +1451,7 @@ mod tests {
         let st = night(started.clone(), &warm, &s(true, MODE_VENT, 16.0, 0));
         // Within 20 minutes of the switch: waits.
         let p = evaluate(&st, Instant::now(), at(t0 + 19));
-        assert!(p.app.map_or(true, |a| a.quiet_night_running));
+        assert!(p.app.is_none_or(|a| a.quiet_night_running));
         // After 20 minutes: previous settings restored, night still on.
         let p = evaluate(&st, Instant::now(), at(t0 + 20));
         let sw = status_write(&p).unwrap();
@@ -1526,7 +1526,7 @@ mod tests {
         };
         let p = evaluate(&st, Instant::now(), at(QUIET_START + 30));
         assert!(
-            p.app.map_or(true, |a| a.quiet_night_running),
+            p.app.is_none_or(|a| a.quiet_night_running),
             "0.9 over: stays"
         );
         let st = BusState {

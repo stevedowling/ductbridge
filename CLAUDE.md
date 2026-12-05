@@ -51,6 +51,7 @@ src/sim.rs        simulated control box (pure SimBox + SimLink) for --simulate
 src/probe.rs      read-only probe of a legacy XML box (--probe FILE; pure + scrub)
 src/scenes.rs     scenes (myScenes): add/edit/delete via /setScene, kept in the state file
 src/settings.rs   ductbridge's own settings (MySleep$aver, MyFan) for the web app (pure)
+src/web.rs        web app at /ductbridge/ (embedded src/web/index.html) and its login
 src/legacy.rs     legacy XML transport: XML replies → register records, register
                   writes → setSystemData/setZoneData commands, poll/command channel
 src/config.rs     defaults < config file < CLI (pure; file reader injected)
@@ -134,7 +135,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 190 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 195 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -373,8 +374,25 @@ control must not depend on the internet).
   /ductbridge/setSettings?json={…}` merges the fields sent (unknown ones
   refused, all-or-nothing, range-checked) and replies `ack` plus the
   settings. Applied with `Handle::update_app` (no bus writes, so also in
-  listen-only mode or before Steady). No authentication yet, like the
-  rest of port 2025.
+  listen-only mode or before Steady). Behind the web app's login.
+- Web app (`src/web.rs`, page `src/web/index.html`, embedded, no external
+  scripts): scene editor (via the open `/setScene`/`/runScene` and
+  `/ductbridge/resetScene`; "—" fields are left out so they stay
+  unchanged on run), MySleep$aver/MyFan settings, status, account. Login
+  (config `web_auth`, default on; `web_auth_file`, default
+  `/var/lib/ductbridge/web_auth.json`): first visit `POST
+  /ductbridge/setup` {user, password} (user ≤ 32, password 8–128) stores an
+  Argon2id PHC hash (0600, atomic); `POST /ductbridge/login`, `/logout`,
+  `/password` {password, newPassword} (ends other sessions). POSTs must be
+  `application/json` (no cross-site forms); cookie `ductbridge_session`
+  HttpOnly, SameSite=Strict, Path=/ductbridge, 30 days, in memory (max 32).
+  10 failed logins per 10 min → 429; 1 s delay per failure. An unreadable
+  auth file blocks setup (no re-claim); delete it to reset. `GET
+  /ductbridge/auth` → off/setup/login/ok/broken. Every other `/ductbridge/`
+  path (settings, setSettings, status, resetScene) needs the cookie; the
+  page itself is always served. `web_auth = off`: no login, warned at
+  start. The tablet API stays open (apps and HA do not log in). First-claim
+  risk on the LAN until the login is set: documented in INSTALL.md.
 - Quiet night start/end writes are tracked as a `Transition` of `Step`s
   (target + replaced value, persisted) until the box reflects each one. A
   dropped write (not pending, register still shows the replaced value) is

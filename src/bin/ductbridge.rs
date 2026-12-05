@@ -320,8 +320,20 @@ fn main() -> ExitCode {
             }
         };
         log_info!("HTTP API listening on {}", cfg.http_bind);
+        let web = if cfg.web_auth {
+            log_info!(
+                "web app on /ductbridge/; login kept in {}",
+                cfg.web_auth_file
+            );
+            ductbridge::web::Web::new(Some(cfg.web_auth_file.clone().into()))
+        } else {
+            log_warn!(
+                "web app on /ductbridge/ has NO login (web_auth = off): anyone on the network can change its settings"
+            );
+            ductbridge::web::Web::off()
+        };
         let info = cfg.api.clone();
-        std::thread::spawn(move || http::serve(listener, handle, info));
+        std::thread::spawn(move || http::serve(listener, handle, info, web));
     }
     if cfg.simulate {
         let mut link = if cfg.simulate_legacy {

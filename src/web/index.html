@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ductbridge</title>
+<style>
+:root { --bg:#f6f7f9; --card:#fff; --text:#1d2330; --muted:#646c7a; --line:#d9dde4; --accent:#2563eb; --bad:#b42318; --ok:#067647; }
+@media (prefers-color-scheme: dark) { :root { --bg:#14171c; --card:#1d2129; --text:#e6e9ef; --muted:#9aa3b2; --line:#333a46; --accent:#6ea0ff; --bad:#ff8a80; --ok:#6fd49a; } }
+* { box-sizing: border-box; }
+body { margin:0; font:15px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+header { display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--card); }
+header h1 { font-size:17px; margin:0; flex:1; }
+nav { display:flex; gap:4px; flex-wrap:wrap; padding:8px 16px; }
+nav button { background:none; border:1px solid transparent; color:var(--muted); }
+nav button.on { border-color:var(--line); background:var(--card); color:var(--text); }
+main { max-width:860px; margin:0 auto; padding:8px 16px 48px; }
+section.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin:12px 0; }
+h2 { font-size:16px; margin:0 0 12px; }
+h3 { font-size:14px; margin:16px 0 8px; color:var(--muted); font-weight:600; }
+label { display:block; margin:8px 0 4px; color:var(--muted); font-size:13px; }
+input, select, button { font:inherit; color:inherit; }
+input, select { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; max-width:100%; }
+input[type=number] { width:6.5em; }
+td input[type=number] { width:5em; }
+input[type=checkbox] { width:auto; }
+button { background:var(--accent); color:#fff; border:0; border-radius:6px; padding:7px 14px; cursor:pointer; }
+button.plain { background:none; color:var(--accent); border:1px solid var(--line); }
+button.danger { background:none; color:var(--bad); border:1px solid var(--line); }
+.row { display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end; }
+.row > div { min-width:120px; }
+table { border-collapse:collapse; width:100%; }
+th, td { text-align:left; padding:6px 6px; border-bottom:1px solid var(--line); vertical-align:middle; }
+th { color:var(--muted); font-weight:600; font-size:13px; }
+.wrap { overflow-x:auto; }
+.msg { margin:8px 0; min-height:1.4em; }
+.msg.bad { color:var(--bad); } .msg.ok { color:var(--ok); }
+.muted { color:var(--muted); font-size:13px; }
+.days label { display:inline-flex; gap:4px; align-items:center; margin-right:10px; color:var(--text); }
+.actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
+.scene { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--line); }
+.hidden { display:none; }
+dl { display:grid; grid-template-columns:max-content 1fr; gap:4px 16px; margin:0; }
+dt { color:var(--muted); }
+dd { margin:0; }
+</style>
+</head>
+<body>
+<header><h1>ductbridge</h1><span id="who" class="muted"></span></header>
+
+<main id="gate" class="hidden">
+  <section class="card">
+    <h2 id="gateTitle"></h2>
+    <p id="gateText" class="muted"></p>
+    <form id="gateForm">
+      <label for="gUser">Username</label><input id="gUser" autocomplete="username" required>
+      <label for="gPass">Password</label><input id="gPass" type="password" required>
+      <div id="gPass2Box"><label for="gPass2">Password again</label><input id="gPass2" type="password"></div>
+      <div class="actions"><button id="gateBtn" type="submit"></button></div>
+      <div id="gateMsg" class="msg bad"></div>
+    </form>
+  </section>
+</main>
+
+<div id="app" class="hidden">
+<nav id="tabs">
+  <button data-tab="scenes" class="on">Scenes</button>
+  <button data-tab="sleep">MySleep$aver</button>
+  <button data-tab="fan">MyFan</button>
+  <button data-tab="status">Status</button>
+  <button data-tab="account" id="accountTab">Account</button>
+</nav>
+<main>
+
+<div data-pane="scenes">
+  <section class="card" id="sceneList">
+    <h2>Scenes</h2>
+    <div id="scenes"></div>
+    <div class="actions"><button id="newScene">New scene</button></div>
+    <div id="sceneListMsg" class="msg"></div>
+  </section>
+  <section class="card hidden" id="sceneEdit">
+    <h2 id="seTitle"></h2>
+    <p class="muted">Anything left on “—” is not changed when the scene runs.</p>
+    <div class="row">
+      <div><label for="seName">Name</label><input id="seName" maxlength="32"></div>
+    </div>
+    <h3>Aircon</h3>
+    <div class="row">
+      <div><label for="seState">Power</label><select id="seState"></select></div>
+      <div><label for="seMode">Mode</label><select id="seMode"></select></div>
+      <div><label for="seFan">Fan</label><select id="seFan"></select></div>
+      <div><label for="seSet">Setpoint °C</label><input id="seSet" type="number" min="16" max="32" step="0.5"></div>
+      <div><label for="seMyZone">MyZone</label><select id="seMyZone"></select></div>
+      <div id="seFreshBox"><label for="seFresh">Fresh air</label><select id="seFresh"></select></div>
+    </div>
+    <h3>Zones</h3>
+    <div class="wrap"><table><thead><tr><th>Zone</th><th>Open</th><th>Damper %</th><th>Setpoint °C</th></tr></thead><tbody id="seZones"></tbody></table></div>
+    <div id="seTimerBox">
+      <h3>Timer</h3>
+      <label><input type="checkbox" id="seTimer"> Start on a timer</label>
+      <div class="row">
+        <div><label for="seStart">Start time</label><input id="seStart" type="time"></div>
+      </div>
+      <div class="days" id="seDays"></div>
+      <label><input type="checkbox" id="seStopOn"> Turn the aircon off at</label>
+      <input id="seStop" type="time">
+    </div>
+    <div class="actions">
+      <button id="seSave">Save</button>
+      <button id="seRun" class="plain">Save and run</button>
+      <button id="seCancel" class="plain">Cancel</button>
+      <button id="seDelete" class="danger">Delete</button>
+      <button id="seReset" class="danger">Reset to default</button>
+    </div>
+    <div id="seMsg" class="msg"></div>
+  </section>
+</div>
+
+<div data-pane="sleep" class="hidden">
+  <section class="card">
+    <h2>MySleep$aver</h2>
+    <p class="muted">Switch it on or off in the phone app. These settings say what it does.</p>
+    <div class="row">
+      <div><label for="ssStart">From</label><input id="ssStart" type="time"></div>
+      <div><label for="ssEnd">Until</label><input id="ssEnd" type="time"></div>
+      <div><label for="ssMode">Overnight</label><select id="ssMode"><option value="vent">Fan only</option><option value="lowFan">Cool on low fan</option></select></div>
+    </div>
+    <div class="row">
+      <div><label for="ssCool">Start once rooms are within (°C)</label><input id="ssCool" type="number" min="0" max="5" step="0.1"></div>
+      <div><label for="ssWarm">Resume cooling at (°C over setpoint)</label><input id="ssWarm" type="number" min="0.5" max="5" step="0.1"></div>
+      <div><label for="ssMin">Minutes between switches</label><input id="ssMin" type="number" min="0" max="240" step="1"></div>
+    </div>
+    <h3>Rooms</h3>
+    <p class="muted">Only open rooms with a temperature sensor count. Leave a margin blank to use the one above.</p>
+    <div class="wrap"><table><thead><tr><th>Room</th><th>Ignore at night</th><th>Within (°C)</th><th>Resume at (°C)</th></tr></thead><tbody id="ssRooms"></tbody></table></div>
+    <div class="actions"><button id="ssSave">Save</button></div>
+    <div id="ssMsg" class="msg"></div>
+  </section>
+</div>
+
+<div data-pane="fan" class="hidden">
+  <section class="card">
+    <h2>MyFan tuning</h2>
+    <p class="muted">How MyFan picks low, medium or high from the rooms' temperatures. The defaults suit most homes.</p>
+    <div class="row" id="fanFields"></div>
+    <div class="actions"><button id="fanSave">Save</button><button id="fanDefaults" class="plain">Defaults</button></div>
+    <div id="fanMsg" class="msg"></div>
+  </section>
+</div>
+
+<div data-pane="status" class="hidden">
+  <section class="card">
+    <h2>Status</h2>
+    <dl id="statusList"></dl>
+    <div class="actions"><button id="statusRefresh" class="plain">Refresh</button></div>
+  </section>
+</div>
+
+<div data-pane="account" class="hidden">
+  <section class="card">
+    <h2>Account</h2>
+    <form id="pwForm">
+      <label for="pwOld">Current password</label><input id="pwOld" type="password" autocomplete="current-password" required>
+      <label for="pwNew">New password</label><input id="pwNew" type="password" autocomplete="new-password" required>
+      <label for="pwNew2">New password again</label><input id="pwNew2" type="password" autocomplete="new-password" required>
+      <div class="actions"><button type="submit">Change password</button><button type="button" id="logout" class="plain">Log out</button></div>
+      <div id="pwMsg" class="msg"></div>
+    </form>
+  </section>
+</div>
+
+</main>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const BUILT_IN = { s0: "MyUndo", s1: "MyWelcome", s2: "MyGoodbye", s3: "MyEco", s4: "MySunset" };
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const FAN_FIELDS = [
+  ["band", "Full air at (°C off setpoint)", 0.1, 10, 0.1],
+  ["minOpen", "Air just past setpoint (0–100)", 0, 100, 1],
+  ["lowMax", "Low up to average demand", 0, 100, 1],
+  ["mediumMax", "Medium up to average demand", 0, 100, 1],
+  ["hysteresis", "Hysteresis (demand points)", 0, 20, 1],
+  ["worstMedium", "Worst room off: medium at (°C)", 0, 10, 0.1],
+  ["worstHigh", "Worst room off: high at (°C)", 0, 10, 0.1],
+];
+const FAN_DEFAULTS = { band: 1, minOpen: 30, lowMax: 50, mediumMax: 75, hysteresis: 5, worstHigh: 1.5, worstMedium: 0.5 };
+let sys = null, settings = null, editing = null;
+
+function msg(el, text, ok) { el.textContent = text || ""; el.className = "msg " + (ok ? "ok" : "bad"); }
+function hhmm(min) { return String(Math.floor(min / 60)).padStart(2, "0") + ":" + String(min % 60).padStart(2, "0"); }
+function minutes(s) { if (!s) return null; const [h, m] = s.split(":").map(Number); return h * 60 + m; }
+function num(el) { return el.value === "" ? null : Number(el.value); }
+function opts(sel, list, value) {
+  sel.innerHTML = "";
+  for (const [v, t] of list) { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.appendChild(o); }
+  sel.value = value == null ? "" : String(value);
+  if (sel.value !== (value == null ? "" : String(value))) sel.value = "";
+}
+async function getJson(path) {
+  const r = await fetch(path, { credentials: "same-origin" });
+  if (r.status === 401) { await boot(); throw new Error("login required"); }
+  const t = await r.text();
+  let v; try { v = JSON.parse(t); } catch { throw new Error("HTTP " + r.status); }
+  if (!r.ok && v.error) throw new Error(v.error);
+  return v;
+}
+async function postJson(path, body) {
+  const r = await fetch(path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const v = await r.json().catch(() => ({}));
+  if (!r.ok || v.ack === false) throw new Error(v.reason || ("HTTP " + r.status));
+  return v;
+}
+async function call(path, obj) {
+  const v = await getJson(path + "?json=" + encodeURIComponent(JSON.stringify(obj)));
+  if (v.ack === false) throw new Error(v.reason || "refused");
+  return v;
+}
+
+/* ---------- login ---------- */
+async function boot() {
+  let a;
+  try { a = await (await fetch("/ductbridge/auth", { credentials: "same-origin" })).json(); }
+  catch (e) { $("gate").classList.remove("hidden"); $("gateTitle").textContent = "Cannot reach ductbridge"; $("gateForm").classList.add("hidden"); return; }
+  if (a.auth === "ok" || a.auth === "off") {
+    $("gate").classList.add("hidden"); $("app").classList.remove("hidden");
+    $("who").textContent = a.auth === "ok" ? a.user : "no login (web_auth = off)";
+    $("accountTab").classList.toggle("hidden", a.auth === "off");
+    loadAll();
+    return;
+  }
+  $("app").classList.add("hidden"); $("gate").classList.remove("hidden"); $("gateForm").classList.remove("hidden");
+  const setup = a.auth === "setup";
+  $("gPass2Box").classList.toggle("hidden", !setup);
+  $("gPass").autocomplete = setup ? "new-password" : "current-password";
+  if (a.auth === "broken") {
+    $("gateTitle").textContent = "Login file unreadable";
+    $("gateText").textContent = "The web app's login file on the Pi cannot be read. Delete /var/lib/ductbridge/web_auth.json and restart ductbridge to set up a new login.";
+    $("gateForm").classList.add("hidden");
+    return;
+  }
+  $("gateTitle").textContent = setup ? "Set up a login" : "Log in";
+  $("gateText").textContent = setup ? "Choose the username and password for this web app. It is stored on the Pi as a salted hash." : "";
+  $("gateBtn").textContent = setup ? "Create login" : "Log in";
+  $("gateForm").onsubmit = async ev => {
+    ev.preventDefault();
+    const user = $("gUser").value, password = $("gPass").value;
+    if (setup && password !== $("gPass2").value) return msg($("gateMsg"), "The passwords differ.");
+    try { await postJson(setup ? "/ductbridge/setup" : "/ductbridge/login", { user, password }); $("gPass").value = $("gPass2").value = ""; msg($("gateMsg"), ""); boot(); }
+    catch (e) { msg($("gateMsg"), e.message); }
+  };
+}
+
+/* ---------- tabs ---------- */
+for (const b of document.querySelectorAll("#tabs button")) {
+  b.onclick = () => {
+    for (const x of document.querySelectorAll("#tabs button")) x.classList.toggle("on", x === b);
+    for (const p of document.querySelectorAll("[data-pane]")) p.classList.toggle("hidden", p.dataset.pane !== b.dataset.tab);
+    if (b.dataset.tab === "status") loadStatus();
+  };
+}
+
+async function loadAll() {
+  try { settings = await getJson("/ductbridge/settings"); fillSleep(); fillFan(); } catch (e) { msg($("ssMsg"), e.message); }
+  await loadSystem();
+}
+async function loadSystem() {
+  try { sys = await getJson("/getSystemData"); msg($("sceneListMsg"), ""); }
+  catch (e) { sys = null; msg($("sceneListMsg"), "Aircon data not available yet (" + e.message + "). Try again shortly."); }
+  renderScenes(); if (settings) fillSleep();
+}
+function ac() { return sys && sys.aircons && sys.aircons.ac1; }
+function zoneList() {
+  const z = (ac() && ac().zones) || {};
+  return Object.keys(z).sort().map(k => ({ key: k, n: Number(k.slice(1)), name: z[k].name || k, sensor: z[k].type > 0 }));
+}
+
+/* ---------- scenes ---------- */
+function renderScenes() {
+  const box = $("scenes"); box.innerHTML = "";
+  if (!sys || !sys.myScenes) return;
+  const all = sys.myScenes.scenes || {};
+  const ids = ["s1", "s2", "s3", "s4"].filter(i => all[i]).concat(sys.myScenes.scenesOrder || []);
+  if (all.s0) ids.push("s0");
+  for (const id of ids) {
+    const s = all[id]; if (!s) continue;
+    const row = document.createElement("div"); row.className = "scene";
+    const t = document.createElement("div");
+    t.textContent = s.name || id;
+    const sub = document.createElement("div"); sub.className = "muted";
+    sub.textContent = BUILT_IN[id] ? (id === "s0" ? "built-in: undoes the last scene" : "built-in") : (s.timerEnabled ? "timer " + hhmm(s.startTime || 0) : "");
+    t.appendChild(sub);
+    const a = document.createElement("div"); a.className = "actions"; a.style.marginTop = "0";
+    if (id !== "s0") { const e = document.createElement("button"); e.className = "plain"; e.textContent = "Edit"; e.onclick = () => editScene(id); a.appendChild(e); }
+    const r = document.createElement("button"); r.textContent = "Run";
+    r.onclick = async () => { try { await call("/runScene", id); msg($("sceneListMsg"), "Ran " + (s.name || id) + ".", true); setTimeout(loadSystem, 1500); } catch (e) { msg($("sceneListMsg"), e.message); } };
+    a.appendChild(r);
+    row.append(t, a); box.appendChild(row);
+  }
+}
+
+function editScene(id) {
+  const all = (sys && sys.myScenes && sys.myScenes.scenes) || {};
+  const s = id ? JSON.parse(JSON.stringify(all[id] || {})) : {};
+  editing = id || ("s" + Date.now().toString(36)).slice(0, 16);
+  const builtIn = !!BUILT_IN[editing];
+  $("seTitle").textContent = id ? "Edit " + (s.name || id) : "New scene";
+  $("seName").value = s.name || ""; $("seName").disabled = builtIn;
+  const a = (s.aircons && s.aircons.ac1) || {}, info = a.info || {}, zs = a.zones || {};
+  const leave = [["", "—"]];
+  opts($("seState"), leave.concat([["on", "On"], ["off", "Off"]]), info.state);
+  opts($("seMode"), leave.concat([["cool", "Cool"], ["heat", "Heat"], ["vent", "Fan"], ["dry", "Dry"], ["auto", "Auto"], ["myauto", "MyAuto"]]), info.mode);
+  opts($("seFan"), leave.concat([["low", "Low"], ["medium", "Medium"], ["high", "High"], ["auto", "Auto"], ["autoAA", "MyFan"]]), info.fan);
+  $("seSet").value = info.setTemp == null ? "" : info.setTemp;
+  const zl = zoneList();
+  opts($("seMyZone"), leave.concat([["0", "None"]], zl.filter(z => z.sensor).map(z => [String(z.n), z.name])), info.myZone);
+  const fresh = ac() && ac().info && ac().info.freshAirStatus;
+  $("seFreshBox").classList.toggle("hidden", !fresh || fresh === "none");
+  opts($("seFresh"), leave.concat([["on", "On"], ["off", "Off"]]), info.freshAirStatus);
+  const tb = $("seZones"); tb.innerHTML = "";
+  for (const z of zl) {
+    const cur = zs[z.key] || {};
+    const tr = document.createElement("tr"); tr.dataset.key = z.key;
+    const st = document.createElement("select"); opts(st, leave.concat([["open", "Open"], ["close", "Closed"]]), cur.state);
+    const val = document.createElement("input"); val.type = "number"; val.min = 0; val.max = 100; val.step = 5; val.value = cur.value == null ? "" : cur.value;
+    const set = document.createElement("input"); set.type = "number"; set.min = 16; set.max = 32; set.step = 0.5; set.value = cur.setTemp == null ? "" : cur.setTemp; set.disabled = !z.sensor;
+    if (!z.sensor) set.placeholder = "no sensor";
+    const cells = [document.createTextNode(z.name), st, val, set].map(el => { const td = document.createElement("td"); td.appendChild(el); return td; });
+    tr.append(...cells); tb.appendChild(tr);
+  }
+  $("seTimerBox").classList.toggle("hidden", builtIn);
+  $("seTimer").checked = !!s.timerEnabled;
+  $("seStart").value = s.startTime == null ? "" : hhmm(s.startTime);
+  const days = $("seDays"); days.innerHTML = "";
+  DAYS.forEach((d, i) => {
+    const l = document.createElement("label"); const c = document.createElement("input"); c.type = "checkbox"; c.dataset.bit = i;
+    c.checked = ((s.activeDays || 0) >> i) & 1; l.append(c, document.createTextNode(d)); days.appendChild(l);
+  });
+  $("seStopOn").checked = !!s.airconStopTimeEnabled;
+  $("seStop").value = s.airconStopTime == null ? "" : hhmm(s.airconStopTime);
+  $("seDelete").classList.toggle("hidden", !id || builtIn);
+  $("seReset").classList.toggle("hidden", !builtIn);
+  msg($("seMsg"), "");
+  $("sceneList").classList.add("hidden"); $("sceneEdit").classList.remove("hidden");
+  window.scrollTo(0, 0);
+}
+
+function sceneFromForm() {
+  const info = {};
+  const put = (k, v) => { if (v !== "" && v != null) info[k] = v; };
+  put("state", $("seState").value); put("mode", $("seMode").value); put("fan", $("seFan").value);
+  put("setTemp", num($("seSet")));
+  if ($("seMyZone").value !== "") info.myZone = Number($("seMyZone").value);
+  if (!$("seFreshBox").classList.contains("hidden")) put("freshAirStatus", $("seFresh").value);
+  const zones = {};
+  for (const tr of $("seZones").children) {
+    const [st, val, set] = tr.querySelectorAll("select, input");
+    const z = {};
+    if (st.value) z.state = st.value;
+    if (val.value !== "") z.value = Number(val.value);
+    if (!set.disabled && set.value !== "") z.setTemp = Number(set.value);
+    if (Object.keys(z).length) zones[tr.dataset.key] = z;
+  }
+  const ac1 = {};
+  if (Object.keys(info).length) ac1.info = info;
+  if (Object.keys(zones).length) ac1.zones = zones;
+  const scene = { id: editing, aircons: Object.keys(ac1).length ? { ac1 } : {} };
+  if (!BUILT_IN[editing]) {
+    scene.name = $("seName").value.trim();
+    scene.timerEnabled = $("seTimer").checked;
+    const st = minutes($("seStart").value); if (st != null) scene.startTime = st;
+    let days = 0; for (const c of $("seDays").querySelectorAll("input")) if (c.checked) days |= 1 << Number(c.dataset.bit);
+    scene.activeDays = days;
+    scene.airconStopTimeEnabled = $("seStopOn").checked;
+    const sp = minutes($("seStop").value); if (sp != null) scene.airconStopTime = sp;
+    if (scene.timerEnabled && (st == null || !days)) throw new Error("A timer needs a start time and at least one day.");
+    if (scene.airconStopTimeEnabled && sp == null) throw new Error("Set the time to turn the aircon off.");
+  }
+  if (!BUILT_IN[editing] && !scene.name) throw new Error("Give the scene a name.");
+  return scene;
+}
+async function saveScene(run) {
+  try {
+    const scene = sceneFromForm();
+    if (run) scene.runNow = true;
+    await call("/setScene", scene);
+    $("sceneEdit").classList.add("hidden"); $("sceneList").classList.remove("hidden");
+    await loadSystem();
+    msg($("sceneListMsg"), run ? "Saved and ran." : "Saved.", true);
+  } catch (e) { msg($("seMsg"), e.message); }
+}
+$("seSave").onclick = () => saveScene(false);
+$("seRun").onclick = () => saveScene(true);
+$("seCancel").onclick = () => { $("sceneEdit").classList.add("hidden"); $("sceneList").classList.remove("hidden"); };
+$("seDelete").onclick = async () => {
+  if (!confirm("Delete this scene?")) return;
+  try { await call("/setScene", { id: editing, name: "" }); $("seCancel").onclick(); await loadSystem(); msg($("sceneListMsg"), "Deleted.", true); } catch (e) { msg($("seMsg"), e.message); }
+};
+$("seReset").onclick = async () => {
+  if (!confirm("Put this built-in scene back to its default (no aircon settings)?")) return;
+  try {
+    const v = await getJson("/ductbridge/resetScene?id=" + encodeURIComponent(editing));
+    if (v.ack === false) throw new Error(v.reason);
+    $("seCancel").onclick(); await loadSystem(); msg($("sceneListMsg"), "Reset.", true);
+  } catch (e) { msg($("seMsg"), e.message); }
+};
+$("newScene").onclick = () => editScene(null);
+
+/* ---------- MySleep$aver ---------- */
+function fillSleep() {
+  const s = settings.mySleepSaver;
+  $("ssStart").value = s.start; $("ssEnd").value = s.end; $("ssMode").value = s.nightMode;
+  $("ssCool").value = s.coolEnough; $("ssWarm").value = s.tooWarm; $("ssMin").value = s.minSwitchMinutes;
+  const tb = $("ssRooms"); tb.innerHTML = "";
+  let zl = zoneList();
+  if (!zl.length) zl = Object.keys(s.rooms || {}).map(n => ({ n: Number(n), name: "Zone " + n, sensor: true }));
+  for (const z of zl) {
+    const r = (s.rooms || {})[z.n] || {};
+    const tr = document.createElement("tr"); tr.dataset.n = z.n;
+    const ig = document.createElement("input"); ig.type = "checkbox"; ig.checked = !!r.ignore;
+    const ce = document.createElement("input"); ce.type = "number"; ce.min = 0; ce.max = 5; ce.step = 0.1; ce.value = r.coolEnough == null ? "" : r.coolEnough;
+    const tw = document.createElement("input"); tw.type = "number"; tw.min = 0.5; tw.max = 5; tw.step = 0.1; tw.value = r.tooWarm == null ? "" : r.tooWarm;
+    const name = document.createTextNode(z.name + (z.sensor ? "" : " (no sensor)"));
+    const cells = [name, ig, ce, tw].map(el => { const td = document.createElement("td"); td.appendChild(el); return td; });
+    tr.append(...cells); tb.appendChild(tr);
+  }
+}
+$("ssSave").onclick = async () => {
+  const rooms = {};
+  for (const tr of $("ssRooms").children) {
+    const [ig, ce, tw] = tr.querySelectorAll("input");
+    const r = {};
+    if (ig.checked) r.ignore = true;
+    if (ce.value !== "") r.coolEnough = Number(ce.value);
+    if (tw.value !== "") r.tooWarm = Number(tw.value);
+    if (Object.keys(r).length) rooms[tr.dataset.n] = r;
+  }
+  const s = { start: $("ssStart").value, end: $("ssEnd").value, nightMode: $("ssMode").value,
+    coolEnough: num($("ssCool")), tooWarm: num($("ssWarm")), minSwitchMinutes: num($("ssMin")), rooms };
+  try { const v = await call("/ductbridge/setSettings", { mySleepSaver: s }); settings = v.settings; fillSleep(); msg($("ssMsg"), "Saved.", true); }
+  catch (e) { msg($("ssMsg"), e.message); }
+};
+
+/* ---------- MyFan ---------- */
+function fillFan(values) {
+  const f = values || settings.myFan, box = $("fanFields"); box.innerHTML = "";
+  for (const [k, label, min, max, step] of FAN_FIELDS) {
+    const d = document.createElement("div");
+    const l = document.createElement("label"); l.textContent = label; l.htmlFor = "fan_" + k;
+    const i = document.createElement("input"); i.type = "number"; i.id = "fan_" + k; i.min = min; i.max = max; i.step = step; i.value = f[k];
+    d.append(l, i); box.appendChild(d);
+  }
+}
+$("fanDefaults").onclick = () => fillFan(FAN_DEFAULTS);
+$("fanSave").onclick = async () => {
+  const f = {}; for (const [k] of FAN_FIELDS) f[k] = num($("fan_" + k));
+  try { const v = await call("/ductbridge/setSettings", { myFan: f }); settings = v.settings; fillFan(); msg($("fanMsg"), "Saved.", true); }
+  catch (e) { msg($("fanMsg"), e.message); }
+};
+
+/* ---------- status ---------- */
+async function loadStatus() {
+  const dl = $("statusList"); dl.innerHTML = "";
+  const add = (k, v) => { const dt = document.createElement("dt"); dt.textContent = k; const dd = document.createElement("dd"); dd.textContent = v == null ? "—" : v; dl.append(dt, dd); };
+  try {
+    const s = await getJson("/ductbridge/status");
+    add("Version", s.version); add("Mode", s.mode); add("Session", s.phase); add("Transport", s.transport); add("Unit", s.unit); add("Pings", s.pings);
+  } catch (e) { add("Status", e.message); }
+  await loadSystem();
+  const a = ac();
+  if (a) {
+    add("Aircon", a.info.state + ", " + a.info.mode + ", fan " + a.info.fan + ", " + a.info.setTemp + " °C");
+    for (const z of zoneList()) {
+      const d = a.zones[z.key];
+      add(z.name, d.state + (z.sensor ? ", " + d.measuredTemp + " °C (set " + d.setTemp + ")" : ", " + d.value + " %"));
+    }
+  }
+}
+$("statusRefresh").onclick = loadStatus;
+
+/* ---------- account ---------- */
+$("pwForm").onsubmit = async ev => {
+  ev.preventDefault();
+  if ($("pwNew").value !== $("pwNew2").value) return msg($("pwMsg"), "The new passwords differ.");
+  try { await postJson("/ductbridge/password", { password: $("pwOld").value, newPassword: $("pwNew").value }); $("pwForm").reset(); msg($("pwMsg"), "Password changed. Other devices are logged out.", true); }
+  catch (e) { msg($("pwMsg"), e.message); }
+};
+$("logout").onclick = async () => { try { await postJson("/ductbridge/logout", {}); } catch (e) {} boot(); };
+
+boot();
+</script>
+</body>
+</html>

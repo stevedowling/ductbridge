@@ -18,6 +18,8 @@
 //! zone_names = "Living, Kitchen, Bed 1"   # zone 1 first, comma-separated
 //! features = "climate_control, myauto, quiet_night"  # offered to apps; "" for none
 //! auto_fan = "auto"         # unit's auto fan: auto (until refused), true, false
+//! web_auth = "on"           # web app login; "off" = no password (not recommended)
+//! web_auth_file = "/var/lib/ductbridge/web_auth.json"
 //! ```
 
 use std::io;
@@ -42,7 +44,7 @@ Options:
       --state-file PATH  tablet-side state (default /var/lib/ductbridge/state.json)
       --listen-only      never transmit (default)
       --active           answer the control box's Pings (replaces the tablet)
-            --simulate         use a simulated control box instead of the serial port
+      --simulate         use a simulated control box instead of the serial port
       --simulate-legacy  the same, simulating an older box that only speaks XML
       --probe FILE       read-only probe of a legacy (XML) control box: send
                          getSystemData, getZoneData and getClock once each,
@@ -73,6 +75,10 @@ pub struct Config {
     pub warnings: Vec<String>,
     /// Tablet-side features offered to apps; the others are hidden and off.
     pub features: Offered,
+    /// The web app (`/ductbridge/`) asks for a login.
+    pub web_auth: bool,
+    /// Where the web app's login (a password hash) is kept.
+    pub web_auth_file: String,
 }
 
 impl Default for Config {
@@ -88,6 +94,8 @@ impl Default for Config {
             simulate_legacy: false,
             warnings: Vec::new(),
             features: Offered::default(),
+            web_auth: true,
+            web_auth_file: "/var/lib/ductbridge/web_auth.json".into(),
         }
     }
 }
@@ -157,6 +165,14 @@ fn set(cfg: &mut Config, key: &str, v: &str) -> Result<(), String> {
         "port" => cfg.port = v.to_string(),
         "http_bind" => cfg.http_bind = v.to_string(),
         "state_file" => cfg.state_file = v.to_string(),
+        "web_auth" => {
+            cfg.web_auth = match v {
+                "on" | "true" => true,
+                "off" | "false" => false,
+                _ => return Err(format!("web_auth {v:?} (on or off)")),
+            }
+        }
+        "web_auth_file" => cfg.web_auth_file = v.to_string(),
         "simulate" => {
             (cfg.simulate, cfg.simulate_legacy) = match v {
                 "true" => (true, false),
@@ -309,6 +325,14 @@ mod tests {
         assert_eq!(c.state_file, "/tmp/s.json");
         assert!(!c.simulate);
         assert!(run("--simulate", no_file).unwrap().simulate);
+        let c = run("", no_file).unwrap();
+        assert!(c.web_auth);
+        assert_eq!(c.web_auth_file, "/var/lib/ductbridge/web_auth.json");
+        let f = |_: &Path| Ok("web_auth = off\nweb_auth_file = /tmp/w.json".to_string());
+        let c = run("", f).unwrap();
+        assert!(!c.web_auth);
+        assert_eq!(c.web_auth_file, "/tmp/w.json");
+        assert!(run("", |_: &Path| Ok("web_auth = maybe".to_string())).is_err());
         assert!(run("--simulate=yes", no_file).is_err());
         let c = run("--simulate-legacy", no_file).unwrap();
         assert!(c.simulate && c.simulate_legacy);
