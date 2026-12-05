@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:ductbridge_app/src/app.dart';
 import 'package:ductbridge_app/src/api/client.dart';
+import 'package:ductbridge_app/src/model/system.dart';
+import 'package:ductbridge_app/src/state/controller.dart';
 import 'package:ductbridge_app/src/state/store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -168,6 +171,37 @@ void main() {
         'info': {'countDownToOff': 120},
       },
     });
+    await close(tester);
+  });
+
+  testWidgets('a scene waits for a setpoint edit still debouncing', (
+    tester,
+  ) async {
+    final fake = FakeDuctbridge();
+    final c = AirconController(clientFor(fake));
+    await c.refresh();
+    c.setSetTemp(25);
+    unawaited(
+      c.runScene(const Scene(id: 'sa', name: 'Evening', builtIn: false)),
+    );
+    await tester.pump(const Duration(seconds: 2));
+    final paths = [
+      for (final r in fake.requests)
+        if (r.url.path != '/getSystemData') r.url.path,
+    ];
+    expect(paths, ['/setAircon', '/runScene']);
+    c.dispose();
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('smart mode fits a 320 px phone', (tester) async {
+    final fake = FakeDuctbridge();
+    final info = ((fake.system['aircons'] as Map)['ac1'] as Map)['info'] as Map;
+    info['mode'] = 'myauto';
+    info['myAutoModeEnabled'] = true;
+    await launch(tester, fake: fake, size: const Size(320, 640));
+    expect(find.text('Cool above'), findsOneWidget);
+    expect(tester.takeException(), isNull);
     await close(tester);
   });
 

@@ -285,10 +285,13 @@ class _TargetColumn extends StatelessWidget {
           children: [
             Icon(icon, size: 16, color: scheme.onPrimaryContainer),
             const SizedBox(width: 4),
-            Text(
-              label,
-              style: text.labelLarge?.copyWith(
-                color: scheme.onPrimaryContainer,
+            Flexible(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: text.labelLarge?.copyWith(
+                  color: scheme.onPrimaryContainer,
+                ),
               ),
             ),
           ],
@@ -301,11 +304,16 @@ class _TargetColumn extends StatelessWidget {
               tooltip: '$label: lower',
               onPressed: value > min ? () => onChanged(value - 0.5) : null,
             ),
-            Text(
-              formatTemp(value),
-              style: text.headlineMedium?.copyWith(
-                color: scheme.onPrimaryContainer,
-                fontFeatures: const [FontFeature.tabularFigures()],
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  formatTemp(value),
+                  style: text.headlineMedium?.copyWith(
+                    color: scheme.onPrimaryContainer,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
               ),
             ),
             StepButton(

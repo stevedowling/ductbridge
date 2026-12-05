@@ -20,36 +20,88 @@ void main() {
     );
   });
 
-  test('a change is held until the server shows it', () {
-    final p = PendingChanges()..put('info.setTemp', 22.0, t0);
-    expect(
-      p.reconcile({
-        'info': {'setTemp': 24},
-      }, t0),
-      isEmpty,
-    );
+  Map<String, Object?> temp(num t) => {
+    'info': {'setTemp': t},
+  };
+
+  test('a change is held until an acknowledged poll shows it', () {
+    final p = PendingChanges();
+    final g = p.put('info.setTemp', 22.0);
+    // Not acknowledged yet: even a matching report does not count.
+    expect(p.reconcile(temp(22), pollMark: p.mark(), now: t0), isEmpty);
     expect(p.isEmpty, isFalse);
-    expect(
-      p.reconcile({
-        'info': {'setTemp': 22},
-      }, t0),
-      isEmpty,
-    );
+    // A poll started before the acknowledgement does not count either.
+    final early = p.mark();
+    p.acked({'info.setTemp': g}, t0);
+    expect(p.reconcile(temp(22), pollMark: early, now: t0), isEmpty);
+    expect(p.isEmpty, isFalse);
+    expect(p.reconcile(temp(24), pollMark: p.mark(), now: t0), isEmpty);
+    expect(p.isEmpty, isFalse);
+    expect(p.reconcile(temp(22), pollMark: p.mark(), now: t0), isEmpty);
     expect(p.isEmpty, isTrue);
   });
 
-  test('a change the server never shows expires and is reported', () {
-    final p = PendingChanges(ttl: const Duration(seconds: 10))
-      ..put('zones.z02.state', 'open', t0);
+  test('on, then off while the first request is out: old reports do not '
+      'clear the newer choice', () {
+    final p = PendingChanges();
+    final on = p.put('info.state', 'on');
+    final off = p.put('info.state', 'off');
+    p.acked({'info.state': on}, t0);
+    // The box still says off (from before), but "off" was never acked.
+    final ac1 = {
+      'info': {'state': 'off'},
+    };
+    expect(p.reconcile(ac1, pollMark: p.mark(), now: t0), isEmpty);
+    expect(p.patch(), {
+      'info': {'state': 'off'},
+    });
+    p.acked({'info.state': off}, t0);
+    expect(p.reconcile(ac1, pollMark: p.mark(), now: t0), isEmpty);
+    expect(p.isEmpty, isTrue);
+  });
+
+  test('a failed request rolls back only its own changes', () {
+    final p = PendingChanges();
+    final first = p.put('info.setTemp', 23.5);
+    p.put('info.setTemp', 23.0);
+    p.rollBack({'info.setTemp': first});
+    expect(p.patch(), temp(23.0));
+  });
+
+  test('an acknowledged change the server never shows expires', () {
+    final p = PendingChanges(ttl: const Duration(seconds: 10));
+    final g = p.put('zones.z02.state', 'open');
     final ac1 = {
       'zones': {
         'z02': {'state': 'close'},
       },
     };
-    expect(p.reconcile(ac1, t0.add(const Duration(seconds: 9))), isEmpty);
-    expect(p.reconcile(ac1, t0.add(const Duration(seconds: 10))), [
-      'zones.z02.state',
-    ]);
+    // Unacknowledged changes never expire on their own.
+    expect(
+      p.reconcile(
+        ac1,
+        pollMark: p.mark(),
+        now: t0.add(const Duration(hours: 1)),
+      ),
+      isEmpty,
+    );
+    p.acked({'zones.z02.state': g}, t0);
+    expect(
+      p.reconcile(
+        ac1,
+        pollMark: p.mark(),
+        now: t0.add(const Duration(seconds: 9)),
+      ),
+      isEmpty,
+    );
+    expect(
+      p.reconcile(
+        ac1,
+        pollMark: p.mark(),
+        now: t0.add(const Duration(seconds: 10)),
+      ),
+      ['zones.z02.state'],
+    );
     expect(p.isEmpty, isTrue);
   });
 

@@ -41,7 +41,9 @@ class AirconController extends ChangeNotifier {
   final DateTime Function() _now;
 
   final PendingChanges _pending = PendingChanges();
-  final Map<String, Object> _outbox = {};
+
+  /// Changes not sent yet: path → value and its pending generation.
+  final Map<String, ({Object value, int gen})> _outbox = {};
   final StreamController<String> _messages = StreamController.broadcast();
 
   SystemData? _server;
@@ -85,6 +87,7 @@ class AirconController extends ChangeNotifier {
   Future<void> refresh() async {
     if (_polling || _disposed) return;
     _polling = true;
+    final mark = _pending.mark();
     try {
       final d = await client.fetchSystem();
       if (_disposed) return;
@@ -95,7 +98,7 @@ class AirconController extends ChangeNotifier {
       final ac1 =
           (d.raw['aircons'] as Map<String, Object?>)['ac1']
               as Map<String, Object?>;
-      final expired = _pending.reconcile(ac1, _now());
+      final expired = _pending.reconcile(ac1, pollMark: mark, now: _now());
       if (expired.isNotEmpty) {
         _say('The aircon has not confirmed the change yet');
       }
@@ -171,10 +174,14 @@ class AirconController extends ChangeNotifier {
     _say('Filter reset sent');
   });
 
-  Future<void> runScene(Scene s) => _sendNow(() async {
-    await client.runScene(s.id);
-    _say(s.isUndo ? 'Undone' : '${s.name} started');
-  });
+  Future<void> runScene(Scene s) {
+    // Edits still debouncing go first, so they cannot undo the scene.
+    _flush();
+    return _sendNow(() async {
+      await client.runScene(s.id);
+      _say(s.isUndo ? 'Undone' : '${s.name} started');
+    });
+  }
 
   static double clampTemp(double t) =>
       ((t * 2).round() / 2).clamp(minSetTemp, maxSetTemp);
@@ -183,9 +190,7 @@ class AirconController extends ChangeNotifier {
 
   void _change(Map<String, Object> fields, {bool debounced = false}) {
     if (_server == null) return;
-    final now = _now();
-    fields.forEach((p, v) => _pending.put(p, v, now));
-    _outbox.addAll(fields);
+    fields.forEach((p, v) => _outbox[p] = (value: v, gen: _pending.put(p, v)));
     _rebuild();
     _debounceTimer?.cancel();
     if (debounced) {
@@ -199,13 +204,15 @@ class AirconController extends ChangeNotifier {
     _debounceTimer?.cancel();
     _debounceTimer = null;
     if (_outbox.isEmpty) return;
-    final fields = Map<String, Object>.of(_outbox);
+    final body = nest({for (final e in _outbox.entries) e.key: e.value.value});
+    final gens = {for (final e in _outbox.entries) e.key: e.value.gen};
     _outbox.clear();
     unawaited(
       _sendNow(
-        () => client.setAircon(nest(fields)),
+        () => client.setAircon(body),
+        onSent: () => _pending.acked(gens, _now()),
         onError: () {
-          _pending.removeAll(fields.keys);
+          _pending.rollBack(gens);
           _rebuild();
         },
       ),
@@ -214,11 +221,16 @@ class AirconController extends ChangeNotifier {
 
   /// Sends after any earlier request, then polls soon to pick up the
   /// result.
-  Future<void> _sendNow(Future<void> Function() send, {VoidCallback? onError}) {
+  Future<void> _sendNow(
+    Future<void> Function() send, {
+    VoidCallback? onSent,
+    VoidCallback? onError,
+  }) {
     final next = _sending.then((_) async {
       if (_disposed) return;
       try {
         await send();
+        onSent?.call();
         Timer(const Duration(milliseconds: 1200), () => unawaited(refresh()));
       } on RefusedException catch (e) {
         onError?.call();

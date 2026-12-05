@@ -21,6 +21,12 @@ class UnreachableException extends ApiException {
   const UnreachableException(super.message);
 }
 
+/// The address is not on a private network (or no longer resolves to
+/// one), so nothing was sent.
+class NotAllowedException extends ApiException {
+  const NotAllowedException(super.message);
+}
+
 /// ductbridge answered 503: still discovering the system, or the aircon
 /// unit is offline. [message] is ductbridge's own reason.
 class NotReadyException extends ApiException {
@@ -44,18 +50,25 @@ const int maxReplyBytes = 2 * 1024 * 1024;
 /// Talks to ductbridge's tablet API (port 2025).
 ///
 /// Only the requests the official apps make are used, so the app works the
-/// same against any ductbridge version. Redirects are never followed (so v2
-/// credentials can never be sent anywhere but the configured host), and
-/// replies are size-limited.
+/// same against any ductbridge version.
+///
+/// Every request first resolves the host and checks it is on a private
+/// network ([resolvePrivate]), then connects to that checked address, so a
+/// saved name that later points at the internet gets nothing. Redirects are
+/// never followed (so v2 credentials can never be sent anywhere but the
+/// configured host), replies are size-limited, and a request that misses
+/// [timeout] is aborted, not just abandoned.
 class DuctbridgeClient {
   DuctbridgeClient(
     this.endpoint, {
     http.Client? httpClient,
     this.timeout = const Duration(seconds: 8),
+    this.resolve = systemResolver,
   }) : _http = httpClient ?? http.Client();
 
   final Endpoint endpoint;
   final Duration timeout;
+  final Resolver resolve;
   final http.Client _http;
 
   void close() => _http.close();
@@ -93,32 +106,56 @@ class DuctbridgeClient {
     }
   }
 
-  /// Builds the request URI. The `json` value is percent-encoded with
-  /// [Uri.encodeComponent] (spaces as %20, "+" as %2B), which ductbridge and
-  /// the original tablet both read.
-  Uri uriFor(String path, {Object? jsonParam}) {
-    final base = endpoint.baseUri.replace(path: path);
+  /// Builds the request URI on [host] (default: the endpoint's). The `json`
+  /// value is percent-encoded with [Uri.encodeComponent] (spaces as %20,
+  /// "+" as %2B), which ductbridge and the original tablet both read.
+  Uri uriFor(String path, {Object? jsonParam, String? host}) {
+    var base = endpoint.baseUri.replace(path: path);
+    if (host != null) base = base.replace(host: host);
     if (jsonParam == null) return base;
     final q = 'json=${Uri.encodeComponent(jsonEncode(jsonParam))}';
     return Uri.parse('$base?$q');
   }
 
   Future<Object?> _get(String path, {Object? jsonParam}) async {
-    final request = http.Request('GET', uriFor(path, jsonParam: jsonParam))
-      ..followRedirects = false
-      ..headers.addAll(endpoint.headers)
-      ..headers['Accept'] = 'application/json';
+    final target = await resolvePrivate(endpoint, resolve: resolve);
+    final address = target.address;
+    if (address == null) throw NotAllowedException(target.error!);
+
+    final abort = Completer<void>();
+    void stop() {
+      if (!abort.isCompleted) abort.complete();
+    }
+
+    final request =
+        http.AbortableRequest(
+            'GET',
+            uriFor(path, jsonParam: jsonParam, host: address.address),
+            abortTrigger: abort.future,
+          )
+          ..followRedirects = false
+          ..headers.addAll(endpoint.headers)
+          ..headers['Host'] = endpoint.baseUri.authority
+          ..headers['Accept'] = 'application/json';
+    final deadline = Timer(timeout, stop);
     final http.StreamedResponse response;
     final List<int> bytes;
     try {
-      response = await _http.send(request).timeout(timeout);
-      bytes = await _readLimited(response.stream).timeout(timeout);
+      // The outer timeout is a backstop for clients that ignore the abort.
+      final backstop = timeout + const Duration(seconds: 2);
+      response = await _http.send(request).timeout(backstop);
+      bytes = await _readLimited(response.stream, stop).timeout(backstop);
     } on ApiException {
       rethrow;
+    } on http.RequestAbortedException {
+      throw UnreachableException('No answer from ${endpoint.label}');
     } on TimeoutException {
+      stop();
       throw UnreachableException('No answer from ${endpoint.label}');
     } on Object {
       throw UnreachableException('Cannot reach ${endpoint.label}');
+    } finally {
+      deadline.cancel();
     }
     final Object? json;
     try {
@@ -145,11 +182,15 @@ class DuctbridgeClient {
     }
   }
 
-  static Future<List<int>> _readLimited(Stream<List<int>> stream) async {
+  static Future<List<int>> _readLimited(
+    Stream<List<int>> stream,
+    void Function() abort,
+  ) async {
     final out = BytesBuilder(copy: false);
     await for (final chunk in stream) {
       out.add(chunk);
       if (out.length > maxReplyBytes) {
+        abort();
         throw const ProtocolException('Reply from ductbridge is too large');
       }
     }

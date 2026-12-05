@@ -35,7 +35,11 @@ controls next to the zones.
   Tailscale, link-local, loopback, IPv6 ULA). Host names are resolved and
   every address must be private. To use it away from home, use a VPN into
   your home network.
-- Redirects are never followed, and replies are size-limited (2 MiB).
+- The check runs before every request, not only when the address is
+  entered, and the app connects to the address it checked, so a saved name
+  that later resolves to the internet gets nothing.
+- Redirects are never followed, replies are size-limited (2 MiB), and a
+  request that takes longer than 8 s is aborted.
 - The address is the only thing stored. Android backups are off.
 - Android allows cleartext HTTP (needed for the API); iOS allows only local
   networking (`NSAllowsLocalNetworking`) and asks for local network access
@@ -67,9 +71,27 @@ flutter build ios --release      # iOS (on a Mac, with your signing team set in 
 ```
 
 CI (`.github/workflows/app.yml`) checks formatting, analysis and tests, and
-builds a Linux bundle and an Android APK as artifacts (signed with a debug
-key: fine to sideload, not for a store). The iOS build there is a compile
+builds a Linux bundle and an Android APK as artifacts. The iOS build there is a compile
 check only; installing on an iPhone needs your own Apple developer signing.
+
+### Android signing
+
+Android only installs an update signed with the same key as the installed
+app. Create a key once and give it to CI as repository secrets; until then
+each CI run signs with a throwaway key, and moving to a newer APK means
+uninstalling first (and entering the address again).
+
+```sh
+keytool -genkeypair -v -keystore upload.jks -keyalg RSA -keysize 4096 \
+  -validity 10000 -alias upload
+base64 -w0 upload.jks   # → secret ANDROID_KEYSTORE_BASE64
+```
+
+Secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS` (`upload`), and `ANDROID_KEY_PASSWORD` if it differs
+from the keystore password. Keep `upload.jks` somewhere safe and out of the
+repository. Local release builds use the same key through
+`android/key.properties` (git-ignored).
 
 To try it without hardware, run `ductbridge --simulate --http-bind
 127.0.0.1:2025` and connect the app (on the same machine) to `127.0.0.1`.

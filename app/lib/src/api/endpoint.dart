@@ -36,8 +36,8 @@ class Endpoint {
     final host = json['host'];
     final port = json['port'];
     if (host is! String || port is! int) return null;
-    final parsed = parseAddress(port == defaultPort ? host : '$host:$port');
-    return parsed.endpoint;
+    // Through the label, so an IPv6 host keeps its brackets and its port.
+    return parseAddress(Endpoint(host: host, port: port).label).endpoint;
   }
 
   @override
@@ -159,27 +159,46 @@ typedef Resolver = Future<List<InternetAddress>> Function(String host);
 Future<List<InternetAddress>> systemResolver(String host) =>
     InternetAddress.lookup(host);
 
-/// Checks that [e] is on a private network before the app sends it plain
-/// HTTP. Returns an error message, or null when it is fine.
+const String _publicError =
+    'That address is on the internet. Direct control only works on your '
+    'home network or over a VPN, because the connection is not encrypted.';
+
+/// Resolves [e]'s host and checks that it is on a private network, before
+/// the app sends it plain HTTP. Returns the address to connect to, or an
+/// error message.
 ///
 /// Host names are resolved and every address must be private, so a name
 /// that points at a public address is refused like the address itself.
-Future<String?> checkPrivate(
+/// The client connects to the returned address, not the name, so the name
+/// cannot change to a public address between the check and the request.
+Future<({InternetAddress? address, String? error})> resolvePrivate(
   Endpoint e, {
   Resolver resolve = systemResolver,
 }) async {
-  const public =
-      'That address is on the internet. Direct control only works on your '
-      'home network or over a VPN, because the connection is not '
-      'encrypted.';
   final ip = InternetAddress.tryParse(e.host);
-  if (ip != null) return isPrivateAddress(ip) ? null : public;
+  if (ip != null) {
+    return isPrivateAddress(ip)
+        ? (address: ip, error: null)
+        : (address: null, error: _publicError);
+  }
+  final notFound = 'Could not find "${e.host}" on this network';
   List<InternetAddress> addrs;
   try {
     addrs = await resolve(e.host).timeout(const Duration(seconds: 5));
   } on Object {
-    return 'Could not find "${e.host}" on this network';
+    return (address: null, error: notFound);
   }
-  if (addrs.isEmpty) return 'Could not find "${e.host}" on this network';
-  return addrs.every(isPrivateAddress) ? null : public;
+  if (addrs.isEmpty) return (address: null, error: notFound);
+  if (!addrs.every(isPrivateAddress)) {
+    return (address: null, error: _publicError);
+  }
+  // Prefer IPv4: link-local IPv6 would need a scope id.
+  final v4 = addrs.where((a) => a.type == InternetAddressType.IPv4);
+  return (address: v4.isNotEmpty ? v4.first : addrs.first, error: null);
 }
+
+/// [resolvePrivate]'s error message, or null when [e] is fine.
+Future<String?> checkPrivate(
+  Endpoint e, {
+  Resolver resolve = systemResolver,
+}) async => (await resolvePrivate(e, resolve: resolve)).error;

@@ -45,8 +45,13 @@ void main() {
     });
 
     test('json round-trips and rejects junk', () {
-      const e = Endpoint(host: 'pi.lan', port: 81);
-      expect(Endpoint.fromJson(e.toJson()), e);
+      for (final e in const [
+        Endpoint(host: 'pi.lan', port: 81),
+        Endpoint(host: 'fd00::5', port: 8080),
+        Endpoint(host: 'fd00::5'),
+      ]) {
+        expect(Endpoint.fromJson(e.toJson()), e);
+      }
       expect(Endpoint.fromJson({'host': 'a b', 'port': 1}), isNull);
       expect(Endpoint.fromJson('x'), isNull);
     });
@@ -115,6 +120,8 @@ void main() {
         contains('internet'),
       );
       expect(await checkPrivate(e, resolve: to([])), contains('find'));
+      final r = await resolvePrivate(e, resolve: to(['fd00::9', '10.0.0.9']));
+      expect(r.address, InternetAddress('10.0.0.9'));
       expect(
         await checkPrivate(e, resolve: (_) => throw const SocketException('x')),
         contains('find'),

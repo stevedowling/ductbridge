@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:ductbridge_app/src/api/client.dart';
+import 'package:ductbridge_app/src/api/endpoint.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 
@@ -128,4 +131,72 @@ void main() {
       ),
     );
   });
+
+  test('host names are checked on every request and the checked address '
+      'is used', () async {
+    final fake = FakeDuctbridge();
+    var dns = '192.168.1.30';
+    final c = DuctbridgeClient(
+      const Endpoint(host: 'pi.lan'),
+      httpClient: fake,
+      resolve: (_) async => [InternetAddress(dns)],
+    );
+    await c.fetchSystem();
+    final r = fake.requests.single;
+    expect(r.url.host, '192.168.1.30');
+    expect(r.headers['Host'], 'pi.lan:2025');
+    dns = '8.8.8.8';
+    await expectLater(c.fetchSystem(), throwsA(isA<NotAllowedException>()));
+    expect(fake.requests, hasLength(1));
+  });
+
+  test('a saved public address sends nothing', () async {
+    final fake = FakeDuctbridge();
+    final c = DuctbridgeClient(
+      const Endpoint(host: '1.1.1.1'),
+      httpClient: fake,
+    );
+    await expectLater(c.fetchSystem(), throwsA(isA<NotAllowedException>()));
+    expect(fake.requests, isEmpty);
+  });
+
+  test('IPv6 hosts are bracketed in the request URI', () async {
+    final fake = FakeDuctbridge();
+    await DuctbridgeClient(
+      const Endpoint(host: 'fd00::5', port: 8080),
+      httpClient: fake,
+    ).fetchSystem();
+    expect(
+      fake.requests.single.url.toString(),
+      'http://[fd00::5]:8080/getSystemData',
+    );
+  });
+
+  test('a stalled request is aborted at the deadline', () async {
+    final stall = _Stall();
+    final c = DuctbridgeClient(
+      testEndpoint,
+      httpClient: stall,
+      timeout: const Duration(milliseconds: 50),
+    );
+    await expectLater(c.fetchSystem(), throwsA(isA<UnreachableException>()));
+    expect(stall.aborted, isTrue);
+  });
+}
+
+/// Never answers, but honours the abort trigger as IOClient does.
+class _Stall extends http.BaseClient {
+  bool aborted = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    final done = Completer<http.StreamedResponse>();
+    if (request case http.Abortable(:final abortTrigger?)) {
+      abortTrigger.whenComplete(() {
+        aborted = true;
+        done.completeError(http.RequestAbortedException(request.url));
+      });
+    }
+    return done.future;
+  }
 }
