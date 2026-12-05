@@ -910,7 +910,14 @@ pub(crate) mod tests {
         things["things"] = json!({});
         assert_eq!(d["myLights"], lights);
         assert_eq!(d["myThings"], things);
-        assert_eq!(d["myScenes"], json!({"scenes": {}, "scenesOrder": []}));
+        // Built-ins s1–s4 are there at their defaults, never in the order.
+        assert_eq!(d["myScenes"]["scenesOrder"], json!([]));
+        let built_ins: Vec<&String> = d["myScenes"]["scenes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        assert_eq!(built_ins, ["s1", "s2", "s3", "s4"]);
         assert_eq!(d["snapshots"], json!({}));
         assert_eq!(d["mySensors"], json!({"sensors": {}, "sensorsOrder": []}));
         assert_eq!(

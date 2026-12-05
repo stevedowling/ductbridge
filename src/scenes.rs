@@ -42,14 +42,49 @@ const MAX_ID: usize = 16;
 const MAX_SCENE_BYTES: usize = 8 * 1024;
 
 /// All scenes, as reported in `getSystemData.myScenes`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Scenes {
     pub scenes: BTreeMap<String, Value>,
     pub scenes_order: Vec<String>,
 }
 
+impl Default for Scenes {
+    /// The built-ins MyWelcome, MyGoodbye, MyEco and MySunset, at their
+    /// defaults (nothing to do), and no custom scenes.
+    fn default() -> Self {
+        let mut s = Scenes {
+            scenes: BTreeMap::new(),
+            scenes_order: Vec::new(),
+        };
+        s.add_missing_built_ins();
+        s
+    }
+}
+
+/// A built-in scene at its default: nothing set (the original only switched
+/// light groups with them).
+fn default_built_in(id: &str, name: &str) -> Value {
+    serde_json::json!({
+        "id": id,
+        "name": name,
+        "summary": "",
+        "aircons": {},
+        "lights": {},
+        "monitors": {},
+    })
+}
+
 impl Scenes {
+    /// Built-ins s1–s4 always exist (s0, MyUndo, only once a scene has run).
+    fn add_missing_built_ins(&mut self) {
+        for (id, name) in BUILT_IN.iter().filter(|(id, _)| *id != UNDO) {
+            self.scenes
+                .entry(id.to_string())
+                .or_insert_with(|| default_built_in(id, name));
+        }
+    }
+
     /// Repair a loaded file: drop invalid ids and non-object scenes, and
     /// make the order list match the scenes. Returns what was repaired.
     pub fn normalize(&mut self) -> Vec<String> {
@@ -73,6 +108,7 @@ impl Scenes {
                 self.scenes_order.push(id.clone());
             }
         }
+        self.add_missing_built_ins();
         fixed
     }
 }
@@ -282,7 +318,13 @@ pub fn set_scene(query: &str, st: &BusState, now: Instant) -> Result<Plan, Strin
     }
 
     let existing = scenes.scenes.get(&id).cloned();
-    if existing.is_none() && scenes.scenes.len() >= MAX_SCENES {
+    // Built-ins do not count towards the limit.
+    let custom = scenes
+        .scenes
+        .keys()
+        .filter(|id| built_in_name(id).is_none())
+        .count();
+    if existing.is_none() && built_in.is_none() && custom >= MAX_SCENES {
         return Err(format!("at most {MAX_SCENES} scenes"));
     }
     let mut scene: Map<String, Value> = match existing {
@@ -369,17 +411,31 @@ pub fn run_scene(query: &str, st: &BusState, now: Instant) -> Result<Plan, Strin
             .replace(['"', '\\'], ""),
     };
     let id = id.trim();
-    if !st.app.scenes.scenes.contains_key(id) {
-        if let Some(name) = built_in_name(id) {
-            return Ok(Plan {
-                log: vec![format!(
-                    "built-in scene {id} ({name}) is not set up: nothing to run"
-                )],
-                ..Plan::default()
-            });
-        }
-    }
     run(st, id, now)
+}
+
+/// `GET /ductbridge/resetScene?id=s2`: reset a built-in scene to its
+/// default (nothing set; running it does nothing). `s0` (MyUndo) is cleared.
+/// Custom scenes are deleted with `setScene` and an empty name instead.
+pub fn reset_scene(query: &str, st: &BusState) -> Result<Plan, String> {
+    let id = crate::api::query_param(query, "id").unwrap_or_default();
+    let id = id.trim();
+    let name =
+        built_in_name(id).ok_or_else(|| format!("{id:?} is not a built-in scene (s0-s4)"))?;
+    let mut app = st.app.clone();
+    if id == UNDO {
+        app.scenes.scenes.remove(id);
+    } else {
+        app.scenes
+            .scenes
+            .insert(id.to_string(), default_built_in(id, name));
+    }
+    app.scenes.scenes_order.retain(|s| s != id);
+    Ok(Plan {
+        app: Some(app),
+        log: vec![format!("built-in scene {id} ({name}) reset to default")],
+        ..Plan::default()
+    })
 }
 
 /// Does zone `n` exist and have a temperature sensor, per the box?
@@ -460,13 +516,30 @@ fn scene_request(st: &BusState, scene: &Value) -> Result<(Value, Vec<String>), S
 
 /// Run a scene now: apply its aircon settings, and schedule its stop time.
 pub fn run(st: &BusState, id: &str, now: Instant) -> Result<Plan, String> {
-    let scene = st
-        .app
-        .scenes
-        .scenes
-        .get(id)
-        .ok_or_else(|| format!("no scene {id:?}"))?
-        .clone();
+    let not_set_up = || {
+        Ok(Plan {
+            log: vec![format!(
+                "built-in scene {id} ({}) is not set up: nothing to run",
+                built_in_name(id).unwrap_or(id)
+            )],
+            ..Plan::default()
+        })
+    };
+    let Some(scene) = st.app.scenes.scenes.get(id).cloned() else {
+        if built_in_name(id).is_some() {
+            return not_set_up();
+        }
+        return Err(format!("no scene {id:?}"));
+    };
+    // A built-in at its default (no aircon settings) does nothing, as on
+    // the original.
+    let empty = scene
+        .get("aircons")
+        .and_then(|a| a.get("ac1"))
+        .map_or(true, |ac| ac.as_object().map_or(true, |m| m.is_empty()));
+    if built_in_name(id).is_some() && empty {
+        return not_set_up();
+    }
     let (req, skipped) = scene_request(st, &scene)?;
     let mut plan = crate::api::set_aircon(&format!("json={req}"), st, now)?;
     let name = scene.get("name").and_then(Value::as_str).unwrap_or(id);
@@ -904,6 +977,59 @@ mod tests {
     }
 
     #[test]
+    fn built_ins_can_be_reset_to_default() {
+        let t = Instant::now();
+        // s1–s4 exist from the start, at their defaults, hidden from the list.
+        let fresh = ready();
+        for (id, name) in [
+            ("s1", "MyWelcome"),
+            ("s2", "MyGoodbye"),
+            ("s3", "MyEco"),
+            ("s4", "MySunset"),
+        ] {
+            let sc = &fresh.app.scenes.scenes[id];
+            assert_eq!(
+                (sc["name"].as_str(), sc["aircons"].clone()),
+                (Some(name), serde_json::json!({}))
+            );
+        }
+        assert!(!fresh.app.scenes.scenes.contains_key("s0"));
+        assert!(fresh.app.scenes.scenes_order.is_empty());
+
+        let s = set(
+            &fresh,
+            r#"{"id":"s2","aircons":{"ac1":{"info":{"state":"off"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            run_scene(&q(r#"{"id":"s2"}"#), &s, t).unwrap().writes.len(),
+            1
+        );
+        let p = reset_scene("id=s2", &s).unwrap();
+        let mut s2 = s.clone();
+        s2.app = p.app.unwrap();
+        assert_eq!(s2.app.scenes.scenes["s2"], fresh.app.scenes.scenes["s2"]);
+        // Back to its default: running it does nothing.
+        let p = run_scene(&q(r#"{"id":"s2"}"#), &s2, t).unwrap();
+        assert!(p.writes.is_empty());
+        assert!(p.log[0].contains("not set up"));
+        // MyUndo is cleared.
+        let mut s3 = s2.clone();
+        s3.app
+            .scenes
+            .scenes
+            .insert("s0".into(), serde_json::json!({"id":"s0","name":"MyUndo"}));
+        let p = reset_scene("id=s0", &s3).unwrap();
+        assert!(!p.app.unwrap().scenes.scenes.contains_key("s0"));
+        // Custom or unknown ids: refused.
+        let s4 = set(&fresh, r#"{"id":"s10001","name":"Mine"}"#).unwrap();
+        assert!(reset_scene("id=s10001", &s4)
+            .unwrap_err()
+            .contains("not a built-in"));
+        assert!(reset_scene("", &s4).is_err());
+    }
+
+    #[test]
     fn running_a_scene_saves_my_undo_first() {
         let t = Instant::now();
         let s = with_scene(local(400, 1, 100));
@@ -1008,6 +1134,10 @@ mod tests {
         let fixed = sc.normalize();
         assert_eq!(fixed.len(), 2);
         assert_eq!(sc.scenes_order, ["s12", "s10"]);
-        assert!(sc.scenes.contains_key("s2"));
+        // The listed built-in is kept; missing ones are added.
+        assert_eq!(sc.scenes["s2"]["name"], "MyGoodbye");
+        for id in ["s1", "s3", "s4"] {
+            assert!(sc.scenes.contains_key(id), "{id}");
+        }
     }
 }

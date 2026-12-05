@@ -133,7 +133,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 175 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 176 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -287,8 +287,13 @@ control must not depend on the internet).
   MySunset) are kept in `scenes` but never in `scenesOrder` (removed on
   load too): the app draws them itself, can only edit a scene through its
   list entry, and showed a listed one twice; built-ins were never editable
-  from the phone. The original only switched light groups with s1/s2/s4, so
-  an unstored built-in runs as a no-op (info). Saving one keeps its own
+  from the phone. s1–s4 always exist at their defaults (empty `aircons`,
+  `lights`, `monitors`; added on load too); s0 only once a scene has run.
+  The original only switched light groups with s1/s2/s4, so a built-in with
+  no aircon settings runs as a no-op (info). `GET
+  /ductbridge/resetScene?id=sN` puts a built-in back to its default (s0 is
+  cleared); custom scenes are deleted with an empty name. Built-ins do not
+  count towards the 32-scene limit. Saving one keeps its own
   name and takes only `aircons`, `lights`, `things`, `monitors`, `sonos`,
   `canMessages` (each sent one replaces the stored value whole, others are
   kept; `s4` also `timerEnabled`/`myTimeEnabled`); deleting or renaming one

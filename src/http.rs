@@ -108,9 +108,14 @@ pub fn route(
                 }
             }
         }
-        p @ ("/setAircon" | "/setMySystem" | "/setScene" | "/runScene" | "/setLightScene"
-        | "/runLightScene") => {
-            let name = &p[1..];
+        p @ ("/setAircon"
+        | "/setMySystem"
+        | "/setScene"
+        | "/runScene"
+        | "/setLightScene"
+        | "/runLightScene"
+        | "/ductbridge/resetScene") => {
+            let name = p.rsplit('/').next().unwrap_or(p);
             let now = Instant::now();
             let result = handle
                 .submit(now, |st| {
@@ -122,6 +127,7 @@ pub fn route(
                         "runScene" | "runLightScene" => {
                             crate::scenes::run_scene(&req.query, st, now)?
                         }
+                        "resetScene" => crate::scenes::reset_scene(&req.query, st)?,
                         _ => api::set_my_system(&req.query, st)?,
                     };
                     for w in &plan.writes {
@@ -383,6 +389,17 @@ mod tests {
             r#"/runLightScene?json={"id":"s1","name":"MyWelcome"}"#,
         );
         assert_eq!(d["ack"], true, "unstored built-in: no-op, {d}");
+        // Reset a built-in to its default.
+        let (_, d) = get(
+            addr,
+            r#"/setLightScene?json={"id":"s2","aircons":{"ac1":{"info":{"state":"off"}}}}"#,
+        );
+        assert_eq!(d["ack"], true, "{d}");
+        let (_, d) = get(addr, "/ductbridge/resetScene?id=s2");
+        assert_eq!(d["ack"], true, "{d}");
+        assert_eq!(d["request"], "resetScene");
+        let (_, d) = get(addr, "/getSystemData");
+        assert_eq!(d["myScenes"]["scenes"]["s2"]["aircons"], json!({}));
         let (_, d) = get(addr, r#"/runScene?json="s10001""#);
         assert_eq!(d["ack"], false);
         assert_eq!(get(addr, "/nope").0, 404);
