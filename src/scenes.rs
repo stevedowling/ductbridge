@@ -63,12 +63,13 @@ impl Scenes {
         });
         let mut seen = Vec::new();
         self.scenes_order.retain(|id| {
-            let keep = self.scenes.contains_key(id) && !seen.contains(id);
+            let keep =
+                self.scenes.contains_key(id) && !seen.contains(id) && built_in_name(id).is_none();
             seen.push(id.clone());
             keep
         });
         for id in self.scenes.keys() {
-            if !self.scenes_order.contains(id) {
+            if built_in_name(id).is_none() && !self.scenes_order.contains(id) {
                 self.scenes_order.push(id.clone());
             }
         }
@@ -95,6 +96,63 @@ const BUILT_IN: [(&str, &str); 5] = [
     ("s3", "MyEco"),
     ("s4", "MySunset"),
 ];
+
+/// The fields a save takes for a built-in scene.
+const BUILT_IN_FIELDS: [&str; 6] = [
+    "aircons",
+    "lights",
+    "things",
+    "monitors",
+    "sonos",
+    "canMessages",
+];
+
+/// MyUndo: the scene each run saves the current aircon state into first.
+const UNDO: &str = "s0";
+
+/// The current aircon state as scene settings (what MyUndo restores), from
+/// what the box reports. `None` until the system has been read.
+fn snapshot(st: &BusState) -> Option<Value> {
+    use crate::registers::{SystemStatus, ZoneInfo};
+    let (t, u) = st.unit?;
+    let reg = |r: u8, z: u8| st.registers.get(&(t, u, r, z));
+    let s = SystemStatus::decode(reg(SystemStatus::REG, 0)?).ok()?;
+    let zones = ZoneInfo::decode(reg(ZoneInfo::REG, 0)?).ok()?.zones;
+    let mode = if st.app.my_auto_enabled && st.app.my_auto_selected {
+        "myauto"
+    } else {
+        crate::api::mode_name(s.mode)
+    };
+    let mut info = serde_json::json!({
+        "state": if s.on { "on" } else { "off" },
+        "mode": mode,
+        "fan": crate::api::FAN_NAMES[s.fan as usize],
+        "setTemp": s.set_temp,
+        "myZone": s.my_zone,
+    });
+    if s.fresh_air > 0 {
+        info["freshAirStatus"] = crate::api::FRESH_AIR_NAMES[s.fresh_air.min(2) as usize].into();
+    }
+    let mut zs = Map::new();
+    for n in 1..=zones {
+        let Some(z) = reg(ZoneState::REG, n).and_then(|r| ZoneState::decode(r).ok()) else {
+            continue;
+        };
+        let mut o = serde_json::json!({
+            "state": if z.open { "open" } else { "close" },
+            "value": z.percent,
+        });
+        if z.sensor_type > 0 {
+            o["setTemp"] = z.set_temp.into();
+        }
+        zs.insert(format!("z{n:02}"), o);
+    }
+    Some(serde_json::json!({
+        "id": UNDO,
+        "name": "MyUndo",
+        "aircons": { "ac1": { "info": info, "zones": zs } },
+    }))
+}
 
 fn built_in_name(id: &str) -> Option<&'static str> {
     BUILT_IN.iter().find(|(i, _)| *i == id).map(|(_, n)| *n)
@@ -232,7 +290,17 @@ pub fn set_scene(query: &str, st: &BusState, now: Instant) -> Result<Plan, Strin
         _ => Map::new(),
     };
     for (k, v) in fields {
-        if k != "runNow" {
+        let take = match built_in {
+            // A built-in keeps its own name and takes only these fields
+            // (each sent one replaces the stored value whole; others keep
+            // theirs); MySunset also its timer switches.
+            Some(_) => {
+                BUILT_IN_FIELDS.contains(&k.as_str())
+                    || (id == "s4" && matches!(k.as_str(), "timerEnabled" | "myTimeEnabled"))
+            }
+            None => k != "runNow",
+        };
+        if take {
             scene.insert(k.clone(), v.clone());
         }
     }
@@ -257,7 +325,8 @@ pub fn set_scene(query: &str, st: &BusState, now: Instant) -> Result<Plan, Strin
     }
     let new = !scenes.scenes.contains_key(&id);
     scenes.scenes.insert(id.clone(), value.clone());
-    if new {
+    // Built-ins are never listed: the app draws them itself.
+    if new && built_in.is_none() {
         scenes.scenes_order.push(id.clone());
     }
     log.push(format!(
@@ -408,6 +477,13 @@ pub fn run(st: &BusState, id: &str, now: Instant) -> Result<Plan, String> {
         ));
     }
     let mut app = plan.app.take().unwrap_or_else(|| st.app.clone());
+    // MyUndo: what this run replaces, so it can be undone (hidden: built-ins
+    // are never in scenesOrder).
+    if id != UNDO {
+        if let Some(undo) = snapshot(st) {
+            app.scenes.scenes.insert(UNDO.into(), undo);
+        }
+    }
     if scene.get("airconStopTimeEnabled").and_then(Value::as_bool) == Some(true) {
         let stop = scene
             .get("airconStopTime")
@@ -770,22 +846,50 @@ mod tests {
         let t = Instant::now();
         // Running an unstored built-in (the app always shows MyWelcome):
         // succeeds, does nothing.
-        let p = run_scene(&q(r#"{"id":"s1","name":"MyWelcome"}"#), &ready(), t).unwrap();
-        assert!(p.writes.is_empty() && p.app.is_none());
-        assert!(p.log[0].contains("not set up"));
+        for id in ["s0", "s1", "s2", "s3", "s4"] {
+            let p = run_scene(&q(&format!(r#"{{"id":"{id}"}}"#)), &ready(), t).unwrap();
+            assert!(p.writes.is_empty() && p.app.is_none(), "{id}");
+            assert!(p.log[0].contains("not set up"), "{id}");
+        }
         // A custom id that is not stored is still an error.
         assert!(run_scene(&q(r#"{"id":"s99"}"#), &ready(), t).is_err());
 
-        // Saving s2 creates it from what the app sends, with its own name.
+        // Saving s2 stores it under its own name, never in scenesOrder.
         let s = set(
             &ready(),
-            r#"{"id":"s2","aircons":{"ac1":{"info":{"state":"off"}}}}"#,
+            r#"{"id":"s2","aircons":{"ac1":{"info":{"state":"off"}}},"startTime":60,"lights":{"g1":1}}"#,
         )
         .unwrap();
-        assert_eq!(s.app.scenes.scenes["s2"]["name"], "MyGoodbye");
-        assert_eq!(s.app.scenes.scenes_order, ["s2"]);
+        let s2 = &s.app.scenes.scenes["s2"];
+        assert_eq!(s2["name"], "MyGoodbye");
+        assert!(s.app.scenes.scenes_order.is_empty());
+        // Only the built-in fields are taken: lights yes, startTime no.
+        assert_eq!(s2["lights"]["g1"], 1);
+        assert!(s2.get("startTime").is_none());
+        // A field sent replaces the stored one whole; one not sent is kept.
+        let s = set(
+            &s,
+            r#"{"id":"s2","aircons":{"ac1":{"info":{"fan":"low"}}}}"#,
+        )
+        .unwrap();
+        let s2 = &s.app.scenes.scenes["s2"];
+        assert_eq!(
+            s2["aircons"],
+            serde_json::json!({"ac1":{"info":{"fan":"low"}}})
+        );
+        assert_eq!(s2["lights"]["g1"], 1);
+        // MySunset also takes its timer switches; the others do not.
+        let s = set(
+            &s,
+            r#"{"id":"s4","timerEnabled":true,"myTimeEnabled":true}"#,
+        )
+        .unwrap();
+        assert_eq!(s.app.scenes.scenes["s4"]["timerEnabled"], true);
+        let s = set(&s, r#"{"id":"s1","timerEnabled":true}"#).unwrap();
+        assert!(s.app.scenes.scenes["s1"].get("timerEnabled").is_none());
+        assert!(s.app.scenes.scenes_order.is_empty());
         // Its own name is accepted; deleting or renaming is refused.
-        assert!(set(&s, r#"{"id":"s2","name":"MyGoodbye","startTime":60}"#).is_ok());
+        assert!(set(&s, r#"{"id":"s2","name":"MyGoodbye"}"#).is_ok());
         let e = set(&s, r#"{"id":"s2","name":""}"#).unwrap_err();
         assert!(e.contains("cannot be deleted"), "{e}");
         let e = set(&s, r#"{"id":"s2","name":"Bye"}"#).unwrap_err();
@@ -793,6 +897,55 @@ mod tests {
         // Running the stored s2 applies it.
         let p = run_scene(&q(r#"{"id":"s2","name":"MyGoodbye"}"#), &s, t).unwrap();
         assert_eq!(p.writes.len(), 1);
+        // getSystemData: built-ins in scenes, never in scenesOrder.
+        let d = crate::api::system_data(&s, &crate::api::ApiInfo::default(), t).unwrap();
+        assert_eq!(d["myScenes"]["scenes"]["s2"]["name"], "MyGoodbye");
+        assert_eq!(d["myScenes"]["scenesOrder"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn running_a_scene_saves_my_undo_first() {
+        let t = Instant::now();
+        let s = with_scene(local(400, 1, 100));
+        let p = run(&s, "s10001", t).unwrap();
+        let app = p.app.unwrap();
+        // The state before the run (on, cool, fan high, 24 °C; zone 1 open
+        // 100 % without a sensor; zone 2 closed 50 % at 24 °C).
+        let undo = &app.scenes.scenes["s0"];
+        assert_eq!(undo["name"], "MyUndo");
+        let info = &undo["aircons"]["ac1"]["info"];
+        assert_eq!(
+            (
+                info["state"].as_str(),
+                info["mode"].as_str(),
+                info["fan"].as_str()
+            ),
+            (Some("on"), Some("cool"), Some("high"))
+        );
+        assert_eq!(info["setTemp"], 24.0);
+        let zones = &undo["aircons"]["ac1"]["zones"];
+        assert_eq!(
+            zones["z01"],
+            serde_json::json!({"state":"open","value":100})
+        );
+        assert_eq!(zones["z02"]["state"], "close");
+        assert_eq!(zones["z02"]["value"], 50);
+        assert!(zones["z02"].get("setTemp").is_some());
+        // Hidden from the list.
+        assert!(!app.scenes.scenes_order.contains(&"s0".to_string()));
+        // Running MyUndo restores it and does not overwrite itself.
+        let mut s2 = s.clone();
+        s2.app = app;
+        let p = run(&s2, "s0", t).unwrap();
+        assert!(!p.writes.is_empty());
+        assert_eq!(
+            p.app.unwrap().scenes.scenes["s0"],
+            s2.app.scenes.scenes["s0"]
+        );
+        // No snapshot before the system has been read.
+        let mut empty = st();
+        empty.app = s.app.clone();
+        assert!(snapshot(&empty).is_none());
     }
 
     #[test]
@@ -840,15 +993,21 @@ mod tests {
     fn normalize_repairs_a_loaded_file() {
         let mut sc = Scenes::default();
         sc.scenes
-            .insert("s1".into(), serde_json::json!({"id":"s1","name":"a"}));
+            .insert("s10".into(), serde_json::json!({"id":"s10","name":"a"}));
         sc.scenes.insert("bad".into(), serde_json::json!({}));
         sc.scenes
-            .insert("s2".into(), serde_json::json!("not an object"));
+            .insert("s11".into(), serde_json::json!("not an object"));
         sc.scenes
-            .insert("s3".into(), serde_json::json!({"id":"s3","name":"c"}));
-        sc.scenes_order = vec!["s9".into(), "s3".into(), "s3".into()];
+            .insert("s12".into(), serde_json::json!({"id":"s12","name":"c"}));
+        // A built-in listed by an older version: kept, but taken out of the list.
+        sc.scenes.insert(
+            "s2".into(),
+            serde_json::json!({"id":"s2","name":"MyGoodbye"}),
+        );
+        sc.scenes_order = vec!["s9".into(), "s12".into(), "s12".into(), "s2".into()];
         let fixed = sc.normalize();
         assert_eq!(fixed.len(), 2);
-        assert_eq!(sc.scenes_order, ["s3", "s1"]);
+        assert_eq!(sc.scenes_order, ["s12", "s10"]);
+        assert!(sc.scenes.contains_key("s2"));
     }
 }

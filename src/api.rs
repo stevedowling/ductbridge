@@ -126,7 +126,7 @@ pub fn check_my_app_rev(v: &str) -> Result<(), String> {
     }
 }
 
-fn mode_name(m: Mode) -> &'static str {
+pub(crate) fn mode_name(m: Mode) -> &'static str {
     match m {
         Mode::Cool => "cool",
         Mode::Heat => "heat",
@@ -147,7 +147,7 @@ fn mode_from_name(s: &str) -> Option<u8> {
     })
 }
 
-const FAN_NAMES: [&str; 6] = ["off", "low", "medium", "high", "auto", "autoAA"];
+pub(crate) const FAN_NAMES: [&str; 6] = ["off", "low", "medium", "high", "auto", "autoAA"];
 
 fn fan_from_name(s: &str) -> Option<u8> {
     // "off" is not settable.
@@ -158,7 +158,7 @@ fn fan_from_name(s: &str) -> Option<u8> {
         .map(|i| i as u8)
 }
 
-const FRESH_AIR_NAMES: [&str; 3] = ["none", "off", "on"];
+pub(crate) const FRESH_AIR_NAMES: [&str; 3] = ["none", "off", "on"];
 
 /// What the bus has told us about the primary aircon, in decoded form.
 pub(crate) struct View<'a> {

@@ -69,6 +69,22 @@ pub fn parse_request(buf: &[u8]) -> Result<Option<Request>, (u16, String)> {
 }
 
 /// Handle one request: returns (status, JSON body). `getSystemData` waits
+/// Query parameters phone apps send that identify a person or device (push
+/// token, app user id, device name): masked in the debug log.
+const PRIVATE_PARAMS: [&str; 3] = ["fcmToken", "uid", "deviceName"];
+
+/// The query string with [`PRIVATE_PARAMS`] values replaced by `***`.
+pub fn redact(query: &str) -> String {
+    query
+        .split('&')
+        .map(|kv| match kv.split_once('=') {
+            Some((k, _)) if PRIVATE_PARAMS.contains(&k) => format!("{k}=***"),
+            _ => kv.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
 /// up to `ready_wait` for the bus data (e.g. just after startup).
 pub fn route(
     req: &Request,
@@ -167,7 +183,7 @@ fn handle_conn(mut s: TcpStream, handle: &Handle, info: &ApiInfo, ready_wait: Du
     let reply = loop {
         match parse_request(&buf) {
             Ok(Some(req)) => {
-                log_debug!("http {} {}?{}", req.method, req.path, req.query);
+                log_debug!("http {} {}?{}", req.method, req.path, redact(&req.query));
                 let reply = route(&req, handle, info, ready_wait);
                 // Logged at info so install day shows which app requests are not supported.
                 if matches!(reply.0, 404 | 405) {
@@ -271,6 +287,17 @@ mod tests {
 
     /// Drive an active bridge to Steady with two zones, then serve on a
     /// loopback port and talk to it over real TCP.
+    #[test]
+    fn private_query_values_are_masked_in_logs() {
+        let q = "uid=abc123&fcmToken=tok:en-1&notificationVersion=V3&deviceName=Pixel%2010";
+        assert_eq!(
+            redact(q),
+            "uid=***&fcmToken=***&notificationVersion=V3&deviceName=***"
+        );
+        assert_eq!(redact(r#"json={"id":"s1"}"#), r#"json={"id":"s1"}"#);
+        assert_eq!(redact(""), "");
+    }
+
     #[test]
     fn end_to_end_over_tcp() {
         let t = Instant::now();
