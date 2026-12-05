@@ -133,7 +133,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 176 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 180 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -265,13 +265,27 @@ control must not depend on the internet).
 - Unit type and MyFan: `info.unitType` = register 02 byte 0 (legacy:
   `zoneStationHasUnitControl`; the real box reports 25, as its tablet did),
   omitted until reported; the official app needs it to show Dry and MyFan.
-  MyFan (fan "autoAA", the box's own; legacy `fanSpeed=5`): config `myfan`
-  = `auto` (default) / `true` / `false`. Boxes do not report MyFan support,
-  so `auto` offers it (`aaAutoFanModeEnabled: true`) until the box refuses
-  `fanSpeed=5` or reports another speed back (`Event::MyFanUnsupported` →
-  `BusState::my_fan_unsupported`, logged), then hides it and refuses
-  `autoAA` (`BusState::my_fan_offered`). `myFanSpeedIsRunning` while the
-  fan is autoAA. The box's answer to `fanSpeed=5` is always logged.
+  MyFan (fan "autoAA") is run by ductbridge, as on the original tablet:
+  the box never gets fan 5 (the real box refused it; the legacy transport
+  refuses to send it). The app's options switch it with
+  `aaAutoFanModeEnabled` (stored, `AppState::my_fan_enabled`, default off,
+  always reported); `fan: "autoAA"` selects it (`my_fan_selected`; any
+  other fan clears it), and the app then sees `autoAA` and
+  `myFanSpeedIsRunning: true` whatever speed the box has. The speed
+  (`features::my_fan_speed`, ductbridge's own design; tuning in
+  `AppState::my_fan`, validated on load): each zone's air demand (closed 0;
+  no sensor: damper %; sensor: vent or MyZone 100, else 0 at/past setpoint,
+  100 beyond `band` (1 °C), `min_open` (30) up to 100 in between; error
+  cool m−set, heat set−m, auto |m−set|); average over all zones → low ≤ 50,
+  medium ≤ 75, else high, 5-point hysteresis; worst open sensor zone floor
+  ≥ 1.5 °C → high, ≥ 0.5 °C → medium (0.2 °C hysteresis). Dry → low; quiet
+  night running → low; switched off but selected → auto, or high when the
+  box has no auto fan. Recomputed in `features::evaluate` (30 s and on
+  state changes) and at once in `setAircon`, merged into the same status
+  write as MyAuto/climate control, sent only on change; logged at debug.
+  No constant-zone top-up. Auto fan: config `auto_fan` = `auto` (default;
+  until the box refuses `fanSpeed=4` → `BusState::auto_fan_unsupported`) /
+  `true` / `false`. The old `myfan` key is accepted and ignored (warning).
 - Scenes (`AppState::scenes`, `src/scenes.rs`). The official app uses
   `GET /setLightScene?json={scene}` and `/runLightScene?json={scene}` (only
   the object's `id` is used) for scenes, aircon-only ones included;
@@ -419,8 +433,10 @@ Each logs a line containing "unverified" when it acts.
 - Quiet night start trigger (on + cooling in the window).
 - Quiet night end: restore only vs also turning the unit off.
 - Filter reset: capture the original tablet's bus write, then implement.
-- Dry and MyFan appear in the app once `unitType` is reported; legacy
-  `mode=5` and `fanSpeed=5` are applied and reported back by the box.
+- Dry and MyFan appear in the app once `unitType` is reported. On the real
+  box `mode=5` (dry) works and `fanSpeed=5` is refused (hence MyFan is run
+  by ductbridge). MyFan's speed choices on a real system: tune
+  `AppState::my_fan` from the logged demands.
 - Scenes: the app's add/edit/run requests are `setLightScene`/
   `runLightScene` as implemented, and MyWelcome/MyGoodbye stay visible with
   saved custom scenes listed; a scene timer starts it on its days; the stop time turns the

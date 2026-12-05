@@ -276,12 +276,13 @@ pub fn system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value,
             ac.insert("activationCodeStatus".into(), json!("noCode"));
         }
     }
-    // MyFan: the box's own automatic fan ("autoAA").
-    if st.my_fan_offered() {
-        ac.insert("aaAutoFanModeEnabled".into(), json!(true));
+    // MyFan is run by ductbridge: switched in the app's options, and while
+    // selected the app sees "autoAA" whatever speed the box has.
+    ac.insert("aaAutoFanModeEnabled".into(), json!(st.app.my_fan_enabled));
+    if st.app.my_fan_selected {
+        ac.insert("fan".into(), json!("autoAA"));
     }
-    let my_fan_running = ac.get("fan").and_then(Value::as_str) == Some("autoAA");
-    ac.insert("myFanSpeedIsRunning".into(), json!(my_fan_running));
+    ac.insert("myFanSpeedIsRunning".into(), json!(st.app.my_fan_selected));
     Ok(d)
 }
 
@@ -547,7 +548,7 @@ pub fn set_aircon(query: &str, st: &BusState, now: Instant) -> Result<Plan, Stri
                         &v,
                         as_object(val, "info")?,
                         st.offered,
-                        st.my_fan_offered(),
+                        st.auto_fan_ok(),
                         &mut app,
                         &mut plan.log,
                     )?;
@@ -636,7 +637,8 @@ fn as_target(v: &Value, what: &str) -> Result<f32, String> {
 
 /// Feature toggles and targets: applied before the other fields, so a
 /// request can enable MyAuto and select mode "myauto" together.
-const FEATURE_FIELDS: [&str; 5] = [
+const FEATURE_FIELDS: [&str; 6] = [
+    "aaAutoFanModeEnabled",
     "climateControlModeEnabled",
     "myAutoModeEnabled",
     "quietNightModeEnabled",
@@ -653,7 +655,7 @@ fn info_write(
     v: &View,
     fields: &Map<String, Value>,
     offered: Offered,
-    my_fan: bool,
+    auto_fan_ok: bool,
     app: &mut AppState,
     log: &mut Vec<String>,
 ) -> Result<Option<Record>, String> {
@@ -676,6 +678,7 @@ fn info_write(
             "quietNightModeEnabled" => app.quiet_night_enabled = as_bool(val, k)?,
             "myAutoCoolTargetTemp" => app.my_auto_cool_target = as_target(val, k)?,
             "myAutoHeatTargetTemp" => app.my_auto_heat_target = as_target(val, k)?,
+            "aaAutoFanModeEnabled" => app.my_fan_enabled = as_bool(val, k)?,
             _ => {}
         }
     }
@@ -725,11 +728,14 @@ fn info_write(
             }
             "fan" => {
                 let s = as_str(val, "fan")?;
-                if s == "autoAA" && !my_fan {
-                    return Err("fan \"autoAA\": MyFan not offered (config myfan)".into());
-                }
-                p[2] = fan_from_name(s)
+                let f = fan_from_name(s)
                     .ok_or_else(|| format!("fan {s:?} (low, medium, high, auto or autoAA)"))?;
+                // MyFan: ductbridge picks the speed (below, once the other
+                // fields of this request are in).
+                app.my_fan_selected = f == 5;
+                if f != 5 {
+                    p[2] = f;
+                }
             }
             "setTemp" => p[3] = as_temp(val, "setTemp")?,
             "myZone" => {
@@ -779,6 +785,15 @@ fn info_write(
             other => return Err(format!("unsupported field info.{other}")),
         }
         touched = true;
+    }
+    if app.my_fan_selected {
+        let before = p[2];
+        let (speed, why) = crate::features::my_fan_speed(v, app, auto_fan_ok, p);
+        p[2] = speed;
+        if touched || speed != before {
+            log.push(why);
+        }
+        touched |= speed != before;
     }
     Ok(touched.then(|| write(v.unit, SystemStatus::REG, p)))
 }
@@ -982,7 +997,7 @@ pub(crate) mod tests {
         assert_eq!(info["climateControlModeEnabled"], false);
         assert_eq!(info["quietNightModeEnabled"], false);
         assert_eq!(info["myAutoCoolTargetTemp"], 24.0);
-        assert_eq!(info["aaAutoFanModeEnabled"], true);
+        assert_eq!(info["aaAutoFanModeEnabled"], false);
         let z1 = &d["aircons"]["ac1"]["zones"]["z01"];
         assert_eq!(
             (z1["state"].as_str(), z1["value"].as_u64()),
@@ -1083,7 +1098,7 @@ pub(crate) mod tests {
         let i = &d["aircons"]["ac1"]["info"];
         assert!(i.get("unitType").is_none());
         assert!(i.get("activationCodeStatus").is_none());
-        assert_eq!(i["aaAutoFanModeEnabled"], true);
+        assert_eq!(i["aaAutoFanModeEnabled"], false);
         assert_eq!(i["myFanSpeedIsRunning"], false);
         // Register 02 byte 0, fan autoAA.
         let mut st = state();
@@ -1105,25 +1120,45 @@ pub(crate) mod tests {
                 .get("activationCodeStatus")
                 .is_none());
         }
+        // A fan 5 reported by the box is shown as autoAA (display only); it
+        // is not MyFan running.
         assert_eq!(i["fan"], "autoAA");
-        assert_eq!(i["myFanSpeedIsRunning"], true);
-        // MyFan not offered: not reported, and refused.
-        st.my_fan_unsupported = true; // learned in auto mode
-        let d = sd(&st, &ApiInfo::default()).unwrap();
-        assert!(d["aircons"]["ac1"]["info"]
-            .get("aaAutoFanModeEnabled")
-            .is_none());
-        let e = sa(&q(r#"{"ac1":{"info":{"fan":"autoAA"}}}"#), &st).unwrap_err();
-        assert!(e.contains("MyFan"), "{e}");
-        assert_eq!(
-            sa(
-                &q(r#"{"ac1":{"info":{"fan":"autoAA","mode":"dry"}}}"#),
-                &state()
-            )
-            .unwrap()
-            .len(),
-            1
+        assert_eq!(i["myFanSpeedIsRunning"], false);
+        // MyFan is off until the app's options switch it on.
+        assert_eq!(i["aaAutoFanModeEnabled"], false);
+        let p = plan(
+            r#"{"ac1":{"info":{"aaAutoFanModeEnabled":true}}}"#,
+            &state(),
         );
+        assert!(p.app.unwrap().my_fan_enabled);
+        // Selecting MyFan: the box gets a real speed, never 5; the app sees
+        // autoAA with MyFan running.
+        let mut st = state();
+        st.app.my_fan_enabled = true;
+        let p = plan(r#"{"ac1":{"info":{"fan":"autoAA","mode":"dry"}}}"#, &st);
+        assert_eq!(p.writes.len(), 1);
+        assert_eq!(p.writes[0].payload[2], 1, "dry mode: low");
+        let mut st2 = st.clone();
+        st2.app = p.app.unwrap();
+        assert!(st2.app.my_fan_selected);
+        let d = sd(&st2, &ApiInfo::default()).unwrap();
+        let i = &d["aircons"]["ac1"]["info"];
+        assert_eq!(
+            (i["fan"].as_str(), i["myFanSpeedIsRunning"].as_bool()),
+            (Some("autoAA"), Some(true))
+        );
+        // Picking a speed leaves MyFan.
+        let p = plan(r#"{"ac1":{"info":{"fan":"high"}}}"#, &st2);
+        assert!(!p.app.unwrap().my_fan_selected);
+        assert_eq!(p.writes[0].payload[2], 3);
+        // MyFan switched off but selected: the unit's auto fan.
+        let mut st3 = st2.clone();
+        st3.app.my_fan_enabled = false;
+        let p = plan(r#"{"ac1":{"info":{"fan":"autoAA"}}}"#, &st3);
+        assert_eq!(p.writes[0].payload[2], 4);
+        st3.auto_fan_unsupported = true;
+        let p = plan(r#"{"ac1":{"info":{"fan":"autoAA"}}}"#, &st3);
+        assert_eq!(p.writes[0].payload[2], 3, "no auto fan: high");
     }
 
     #[test]
@@ -1314,7 +1349,8 @@ pub(crate) mod tests {
             &state(),
         )
         .unwrap();
-        assert_eq!(w[0].to_string(), "0701abcde050101052d000100");
+        // autoAA is MyFan: switched off by default, so the unit's auto fan.
+        assert_eq!(w[0].to_string(), "0701abcde050101042d000100");
     }
 
     #[test]
@@ -1374,10 +1410,6 @@ pub(crate) mod tests {
             (
                 r#"{"ac1":{"info":{"myAutoModeEnabled":"yes"}}}"#,
                 "true or false",
-            ),
-            (
-                r#"{"ac1":{"info":{"aaAutoFanModeEnabled":true}}}"#,
-                "unsupported",
             ),
             (
                 r#"{"ac1":{"info":{"filterCleanStatus":1}}}"#,

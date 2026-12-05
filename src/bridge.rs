@@ -117,9 +117,8 @@ pub struct BusState {
     pub offered: crate::features::Offered,
     /// The control box only speaks the legacy XML channel (this session).
     pub legacy: bool,
-    /// The box showed it has no MyFan (refused fan speed 5, or reported
-    /// another speed back).
-    pub my_fan_unsupported: bool,
+    /// The box refused the unit's automatic fan (fan speed 4).
+    pub auto_fan_unsupported: bool,
     /// Local time, set by the daemon every second; `None` while the clock
     /// is not synchronised.
     pub local: Option<crate::features::Local>,
@@ -181,13 +180,13 @@ fn reflects(write: &Record, read: &Record) -> bool {
 }
 
 impl BusState {
-    /// Is MyFan offered to apps? Config `myfan`; `auto` until the box shows
-    /// it does not support it.
-    pub fn my_fan_offered(&self) -> bool {
-        match self.offered.my_fan {
-            crate::features::MyFan::On => true,
-            crate::features::MyFan::Off => false,
-            crate::features::MyFan::Auto => !self.my_fan_unsupported,
+    /// May the unit's automatic fan be used? Config `auto_fan`; `auto`
+    /// until the box refuses it.
+    pub fn auto_fan_ok(&self) -> bool {
+        match self.offered.auto_fan {
+            crate::features::AutoFan::On => true,
+            crate::features::AutoFan::Off => false,
+            crate::features::AutoFan::Auto => !self.auto_fan_unsupported,
         }
     }
 
@@ -216,7 +215,7 @@ impl BusState {
             app_version: 0,
             offered: crate::features::Offered::default(),
             legacy: false,
-            my_fan_unsupported: false,
+            auto_fan_unsupported: false,
             local: None,
             stats: Stats::default(),
         }
@@ -733,14 +732,12 @@ impl Bridge {
                     log_warn!("using the legacy XML transport: {why}");
                     st.legacy = true;
                 }
-                Event::MyFanUnsupported => {
-                    if !st.my_fan_unsupported {
-                        st.my_fan_unsupported = true;
-                        if st.offered.my_fan == crate::features::MyFan::Auto {
-                            log_warn!(
-                                "the control box has no MyFan: no longer offered (config myfan)"
-                            );
-                        }
+                Event::AutoFanUnsupported => {
+                    if !st.auto_fan_unsupported {
+                        st.auto_fan_unsupported = true;
+                        log_warn!(
+                            "the control box refused auto fan: high is used instead (config auto_fan)"
+                        );
                     }
                 }
                 Event::LegacyNote { warn, msg } => {
@@ -912,30 +909,29 @@ mod tests {
         );
         assert!(slot(b.on_bytes(&encode("Ping"), t)).starts_with("get"));
 
-        // MyFan is offered until the box refuses it (myfan = auto).
-        let d = api::system_data(&h.snapshot(), &ApiInfo::default(), t).unwrap();
-        assert_eq!(d["aircons"]["ac1"]["info"]["aaAutoFanModeEnabled"], true);
-        let q = r#"json={"ac1":{"info":{"fan":"autoAA"}}}"#;
+        // MyFan: switched on and selected; the box gets a real speed, never 5.
+        let q = r#"json={"ac1":{"info":{"aaAutoFanModeEnabled":true,"fan":"autoAA"}}}"#;
         h.submit(t, |st| api::set_aircon(q, st, t)).unwrap();
         // (Bare replies above did not report the new state, so earlier
         // fields may be resent first; answer those.)
-        let mut sent = String::new();
-        for _ in 0..5 {
-            sent = slot(b.on_bytes(&encode("Ping"), t));
-            if sent == "setSystemData?fanSpeed=5" {
+        let mut fan_cmds = Vec::new();
+        for _ in 0..6 {
+            let sent = slot(b.on_bytes(&encode("Ping"), t));
+            if sent.starts_with("get") {
                 break;
+            }
+            if sent.contains("fanSpeed") {
+                fan_cmds.push(sent.clone());
             }
             b.on_bytes(&encode("<request>setSystemData</request>"), t);
         }
-        assert_eq!(sent, "setSystemData?fanSpeed=5");
-        b.on_bytes(&encode("<request>setSystemData</request><ack>0</ack>"), t);
-        let st = h.snapshot();
-        assert!(st.my_fan_unsupported);
-        let d = api::system_data(&st, &ApiInfo::default(), t).unwrap();
-        assert!(d["aircons"]["ac1"]["info"]
-            .get("aaAutoFanModeEnabled")
-            .is_none());
-        assert!(h.submit(t, |st| api::set_aircon(q, st, t)).is_err());
+        assert!(
+            !fan_cmds.is_empty() && fan_cmds.iter().all(|c| !c.ends_with("=5")),
+            "{fan_cmds:?}"
+        );
+        let d = api::system_data(&h.snapshot(), &ApiInfo::default(), t).unwrap();
+        assert_eq!(d["aircons"]["ac1"]["info"]["fan"], "autoAA");
+        assert_eq!(d["aircons"]["ac1"]["info"]["aaAutoFanModeEnabled"], true);
     }
 
     /// In-memory link: replays scripted reads, records writes, and can echo

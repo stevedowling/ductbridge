@@ -334,6 +334,10 @@ pub fn commands_for(w: &Record, current: Option<&Record>) -> Result<Vec<Command>
                 out.push(sys("mode", p[1].to_string()));
             }
             if changed(2, p[2]) {
+                // MyFan (5) is run by ductbridge; the box never gets it.
+                if p[2] == 5 {
+                    return Err("fan 5 (MyFan) is never sent to the box".into());
+                }
                 out.push(sys("fanSpeed", p[2].to_string()));
             }
             if changed(3, p[3]) {
@@ -412,8 +416,8 @@ pub enum Outcome {
         warn: bool,
         msg: String,
     },
-    /// The box refused fan speed 5 or reported another speed: no MyFan.
-    MyFanUnsupported,
+    /// The box refused fan speed 4 (the unit's automatic fan).
+    AutoFanUnsupported,
 }
 
 /// Poll cycle, command queue and confirmation tracking for one session.
@@ -546,25 +550,18 @@ impl Channel {
         if let Some(inf) = &self.in_flight {
             if inf.queued.cmd.request() == req || req == "Unknown" {
                 let inf = self.in_flight.take().unwrap();
-                // MyFan: show what the box does with fan speed 5.
-                if inf.queued.cmd.payload == "setSystemData?fanSpeed=5" {
+                // Auto fan: a box whose unit has none refuses fan speed 4.
+                if inf.queued.cmd.payload == "setSystemData?fanSpeed=4" {
                     let got = tag(xml, "fanSpeed").map(str::trim);
-                    let refused = is_refused(xml);
-                    let (warn, msg) = match got {
-                        _ if refused => (true, "box refused fanSpeed=5 (MyFan)".to_string()),
-                        Some("5") => (false, "box accepted fanSpeed=5 (MyFan)".to_string()),
-                        Some(f) => (
-                            true,
-                            format!("box answered fanSpeed=5 (MyFan) with fanSpeed {f}"),
-                        ),
-                        None => (
-                            false,
-                            "box answered fanSpeed=5 (MyFan) without reporting the fan".to_string(),
-                        ),
-                    };
-                    self.outcomes.push(Outcome::Note { warn, msg });
-                    if refused || got.is_some_and(|f| f != "5") {
-                        self.outcomes.push(Outcome::MyFanUnsupported);
+                    if is_refused(xml) || got.is_some_and(|f| f != "4") {
+                        self.outcomes.push(Outcome::Note {
+                            warn: true,
+                            msg: format!(
+                                "box did not take fanSpeed=4 (auto fan): {}",
+                                got.map_or("refused".to_string(), |f| format!("reports {f}"))
+                            ),
+                        });
+                        self.outcomes.push(Outcome::AutoFanUnsupported);
                     }
                 }
                 self.settle(&inf.queued.writes, !is_refused(xml));
@@ -920,18 +917,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn dry_and_my_fan_become_commands() {
+    fn dry_becomes_a_command_and_fan_5_is_never_sent() {
         let cur = parse(SYSTEM, UNIT, &HashMap::new())[0];
         let mut p = cur.payload;
         p[1] = 5; // dry
-        p[2] = 5; // autoAA (MyFan)
         let c: Vec<String> = commands_for(&status(p), Some(&cur))
             .unwrap()
             .into_iter()
             .map(|c| c.payload)
             .collect();
-        assert_eq!(c, ["setSystemData?mode=5", "setSystemData?fanSpeed=5"]);
-        // Read back as dry / autoAA.
+        assert_eq!(c, ["setSystemData?mode=5"]);
+        p[2] = 5; // MyFan is run by ductbridge, never sent
+        assert!(commands_for(&status(p), Some(&cur)).is_err());
+        // A box reporting fan 5 reads back as autoAA (display only).
         let xml = SYSTEM
             .replace("<mode>1</mode>", "<mode>5</mode>")
             .replace("<fanSpeed>1</fanSpeed>", "<fanSpeed>5</fanSpeed>");
@@ -940,36 +938,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_box_answer_to_my_fan_is_logged() {
+    fn a_box_refusing_auto_fan_is_detected() {
         let m = mirror_of(&parse(SYSTEM, UNIT, &HashMap::new()));
         let cur = *m.get(&(UNIT_AIRCON, 0xabcde, 0x05, 0)).unwrap();
         let mut p = cur.payload;
-        p[2] = 5;
-        for (reply, warn) in [
+        p[2] = 4;
+        for (reply, unsupported) in [
             (
-                "<request>setSystemData</request><unitcontrol><fanSpeed>5</fanSpeed></unitcontrol>",
+                "<request>setSystemData</request><unitcontrol><fanSpeed>4</fanSpeed></unitcontrol>",
                 false,
             ),
             (
-                "<request>setSystemData</request><unitcontrol><fanSpeed>4</fanSpeed></unitcontrol>",
+                "<request>setSystemData</request><unitcontrol><fanSpeed>3</fanSpeed></unitcontrol>",
                 true,
             ),
             ("<request>setSystemData</request><ack>0</ack>", true),
         ] {
             let mut ch = Channel::new(UNIT);
             ch.submit(tw(status(p), 1), Some(&cur));
-            assert_eq!(ch.on_ping(), "setSystemData?fanSpeed=5");
+            assert_eq!(ch.on_ping(), "setSystemData?fanSpeed=4");
             ch.on_reply(reply, &m);
-            // A surprise also means the box has no MyFan.
             assert_eq!(
-                ch.outcomes.contains(&Outcome::MyFanUnsupported),
-                warn,
-                "{reply}"
-            );
-            assert!(
-                ch.outcomes
-                    .iter()
-                    .any(|o| matches!(o, Outcome::Note { warn: w, .. } if *w == warn)),
+                ch.outcomes.contains(&Outcome::AutoFanUnsupported),
+                unsupported,
                 "{reply}: {:?}",
                 ch.outcomes
             );

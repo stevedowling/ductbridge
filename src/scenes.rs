@@ -162,7 +162,11 @@ fn snapshot(st: &BusState) -> Option<Value> {
     let mut info = serde_json::json!({
         "state": if s.on { "on" } else { "off" },
         "mode": mode,
-        "fan": crate::api::FAN_NAMES[s.fan as usize],
+        "fan": if st.app.my_fan_selected {
+            "autoAA"
+        } else {
+            crate::api::FAN_NAMES[s.fan as usize]
+        },
         "setTemp": s.set_temp,
         "myZone": s.my_zone,
     });

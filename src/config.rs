@@ -17,7 +17,7 @@
 //! aa_service_rev = "14.118"
 //! zone_names = "Living, Kitchen, Bed 1"   # zone 1 first, comma-separated
 //! features = "climate_control, myauto, quiet_night"  # offered to apps; "" for none
-//! myfan = "auto"           # MyFan: auto (until the box refuses it), true, false
+//! auto_fan = "auto"         # unit's auto fan: auto (until refused), true, false
 //! ```
 
 use std::io;
@@ -69,6 +69,8 @@ pub struct Config {
     pub simulate: bool,
     /// Simulate an older control box that only speaks legacy XML.
     pub simulate_legacy: bool,
+    /// Notes about the config (e.g. keys no longer used), for the log.
+    pub warnings: Vec<String>,
     /// Tablet-side features offered to apps; the others are hidden and off.
     pub features: Offered,
 }
@@ -84,6 +86,7 @@ impl Default for Config {
             state_file: "/var/lib/ductbridge/state.json".into(),
             simulate: false,
             simulate_legacy: false,
+            warnings: Vec::new(),
             features: Offered::default(),
         }
     }
@@ -163,20 +166,25 @@ fn set(cfg: &mut Config, key: &str, v: &str) -> Result<(), String> {
             }
         }
         "features" => {
-            let my_fan = cfg.features.my_fan;
+            let auto_fan = cfg.features.auto_fan;
             cfg.features = Offered {
-                my_fan,
+                auto_fan,
                 ..Offered::parse(v)?
             };
         }
-        "myfan" => {
-            cfg.features.my_fan = match v {
-                "auto" => crate::features::MyFan::Auto,
-                "true" => crate::features::MyFan::On,
-                "false" => crate::features::MyFan::Off,
-                _ => return Err(format!("myfan {v:?} (auto, true or false)")),
+        "auto_fan" => {
+            cfg.features.auto_fan = match v {
+                "auto" => crate::features::AutoFan::Auto,
+                "true" => crate::features::AutoFan::On,
+                "false" => crate::features::AutoFan::Off,
+                _ => return Err(format!("auto_fan {v:?} (auto, true or false)")),
             }
         }
+        // MyFan is now run by ductbridge and switched in the app; the old
+        // key is accepted so existing config files still load.
+        "myfan" => cfg
+            .warnings
+            .push("config myfan is no longer used (MyFan is switched in the app)".into()),
         "system_name" => cfg.api.system_name = v.to_string(),
         "system_id" if v.is_empty() => return Err("system_id must not be empty".into()),
         "system_id" => cfg.api.system_id = v.to_string(),
@@ -395,20 +403,19 @@ mod tests {
         assert_eq!(run("", f).unwrap().features.hidden(), Offered::NAMES);
         let bad = |_: &Path| Ok("features = \"myauto, sleep\"".to_string());
         assert!(run("", bad).unwrap_err().contains("\"sleep\""));
-        let f = |_: &Path| Ok("myfan = false\nfeatures = \"myauto\"".to_string());
+        let f = |_: &Path| Ok("auto_fan = false\nfeatures = \"myauto\"".to_string());
         let o = run("", f).unwrap().features;
-        assert!(o.my_fan == crate::features::MyFan::Off && o.my_auto && !o.quiet_night);
+        assert!(o.auto_fan == crate::features::AutoFan::Off && o.my_auto && !o.quiet_night);
         assert_eq!(
-            run("", no_file).unwrap().features.my_fan,
-            crate::features::MyFan::Auto
+            run("", no_file).unwrap().features.auto_fan,
+            crate::features::AutoFan::Auto
         );
+        // The old myfan key still loads, with a warning.
         let f = |_: &Path| Ok("myfan = true".to_string());
-        assert_eq!(
-            run("", f).unwrap().features.my_fan,
-            crate::features::MyFan::On
-        );
-        let bad = |_: &Path| Ok("myfan = yes".to_string());
-        assert!(run("", bad).unwrap_err().contains("myfan"));
+        let c = run("", f).unwrap();
+        assert!(c.warnings[0].contains("myfan"));
+        let bad = |_: &Path| Ok("auto_fan = yes".to_string());
+        assert!(run("", bad).unwrap_err().contains("auto_fan"));
         // Replaced by `features` before any release.
         let bad = |_: &Path| Ok("advertise_features = false".to_string());
         assert!(run("", bad).unwrap_err().contains("unknown key"));

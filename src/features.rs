@@ -50,18 +50,18 @@ pub struct Offered {
     pub climate_control: bool,
     pub my_auto: bool,
     pub quiet_night: bool,
-    /// MyFan (fan "autoAA", run by the box). Config `myfan`, not part of
-    /// the `features` list.
-    pub my_fan: MyFan,
+    /// Whether the unit's own automatic fan ("auto") may be used, e.g. by
+    /// MyFan while it is switched off. Config `auto_fan`.
+    pub auto_fan: AutoFan,
 }
 
-/// Whether MyFan is offered. Neither protocol reports MyFan support, so
-/// `Auto` offers it until the box shows it lacks it (it refuses fan speed 5
-/// or reports another speed back); see [`BusState::my_fan_offered`].
+/// Config `auto_fan`. Boxes do not report whether their unit has an
+/// automatic fan, so `Auto` uses it until the box refuses it (then "high");
+/// see [`BusState::auto_fan_ok`].
 ///
-/// [`BusState::my_fan_offered`]: crate::bridge::BusState::my_fan_offered
+/// [`BusState::auto_fan_ok`]: crate::bridge::BusState::auto_fan_ok
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MyFan {
+pub enum AutoFan {
     #[default]
     Auto,
     On,
@@ -74,7 +74,7 @@ impl Default for Offered {
             climate_control: true,
             my_auto: true,
             quiet_night: true,
-            my_fan: MyFan::Auto,
+            auto_fan: AutoFan::Auto,
         }
     }
 }
@@ -89,7 +89,7 @@ impl Offered {
             climate_control: false,
             my_auto: false,
             quiet_night: false,
-            my_fan: MyFan::Auto,
+            auto_fan: AutoFan::Auto,
         };
         for name in s.split(',').map(str::trim).filter(|n| !n.is_empty()) {
             match name {
@@ -295,6 +295,10 @@ pub fn evaluate(st: &BusState, now: Instant, minute: Option<u16>) -> Plan {
         } else if r.climate_control {
             climate_control(&v, &mut plan);
         }
+    }
+    // MyFan follows whatever the other features decided (same status write).
+    if app.quiet_night_transition.is_none() {
+        my_fan(&v, &app, st.auto_fan_ok(), &mut plan);
     }
     st.offered.restore_hidden(&mut app, &st.app);
     if app != st.app {
@@ -698,6 +702,162 @@ pub fn tick_timers(st: &BusState, now: Instant, due: Due) -> Plan {
         plan.app = Some(app);
     }
     plan
+}
+
+// ------------------------------------------------------------------ MyFan
+
+const FAN_LOW: u8 = 1;
+const FAN_MEDIUM: u8 = 2;
+const FAN_HIGH: u8 = 3;
+const FAN_AUTO: u8 = 4;
+const MODE_AUTO: u8 = 4;
+const MODE_DRY: u8 = 5;
+
+/// MyFan (`fan: "autoAA"`) is run by ductbridge, as the original tablet ran
+/// it: the box only ever gets low, medium, high or auto, never fan 5.
+///
+/// Each zone's air demand (0–100): closed 0; open without a sensor, its
+/// damper %; with a sensor, in vent mode 100, MyZone 100, else by its error
+/// (cool: measured − set, heat: set − measured, auto: either way): at or
+/// past the setpoint 0, beyond `band` 100, in between from `min_open` up to
+/// 100. The average over all zones picks low (≤ `low_max`), medium (≤
+/// `medium_max`) or high, with `hysteresis` around each limit; and the worst
+/// open sensor zone sets a floor: ≥ `worst_high` °C off → high, ≥
+/// `worst_medium` → medium. Dry mode → low; quiet night running → low.
+/// Switched off (`aaAutoFanModeEnabled` false) → the unit's auto fan, or
+/// high where the box has none.
+/// `p` is the status payload the speed is for (it may carry a mode another
+/// feature is just switching to).
+pub(crate) fn my_fan_speed(
+    v: &View,
+    app: &AppState,
+    auto_fan_ok: bool,
+    p: [u8; 7],
+) -> (u8, String) {
+    if !app.my_fan_enabled {
+        return if auto_fan_ok {
+            (FAN_AUTO, "MyFan switched off: auto".into())
+        } else {
+            (FAN_HIGH, "MyFan switched off, no auto fan: high".into())
+        };
+    }
+    if app.quiet_night_running {
+        return (FAN_LOW, "quiet night: low".into());
+    }
+    let mode = p[1];
+    if mode == MODE_DRY {
+        return (FAN_LOW, "dry mode: low".into());
+    }
+    let cfg = &app.my_fan;
+    let my_zone = p[4];
+    let current = p[2];
+    let mut total = 0.0;
+    let mut worst: f32 = 0.0;
+    let mut parts = Vec::new();
+    let count = v.zone_count().max(1) as f32;
+    for z in &zones(v) {
+        let demand = if !z.open() {
+            0.0
+        } else if !z.has_sensor {
+            (z.p[1] & 0x7F) as f32
+        } else if mode == MODE_VENT || z.n == my_zone {
+            100.0
+        } else {
+            match z.measured {
+                None => 0.0,
+                Some(m) => {
+                    let error = match mode {
+                        MODE_HEAT => z.set_temp() - m,
+                        MODE_AUTO => (m - z.set_temp()).abs(),
+                        _ => m - z.set_temp(),
+                    };
+                    worst = worst.max(error);
+                    if error <= 0.0 {
+                        0.0
+                    } else if error >= cfg.band {
+                        100.0
+                    } else {
+                        cfg.min_open + (100.0 - cfg.min_open) * error / cfg.band
+                    }
+                }
+            }
+        };
+        total += demand;
+        parts.push(format!("z{}={demand:.0}", z.n));
+    }
+    let avg = total / count;
+    // Hysteresis: a limit moves up by `hysteresis` while below it, down
+    // while above it, so demand sitting on a limit does not flip the fan.
+    let past = |limit: f32, level: u8| {
+        let h = if current >= level {
+            -cfg.hysteresis
+        } else {
+            cfg.hysteresis
+        };
+        avg > limit + h
+    };
+    let mut speed = if past(cfg.medium_max, FAN_HIGH) {
+        FAN_HIGH
+    } else if past(cfg.low_max, FAN_MEDIUM) {
+        FAN_MEDIUM
+    } else {
+        FAN_LOW
+    };
+    // Worst open sensor zone: a floor, so one room far off gets enough air
+    // (0.2 °C of hysteresis once at that level).
+    let floor_past = |limit: f32, level: u8| {
+        let h = if current >= level { 0.2 } else { 0.0 };
+        worst >= limit - h
+    };
+    if mode != MODE_VENT {
+        if floor_past(cfg.worst_high, FAN_HIGH) {
+            speed = speed.max(FAN_HIGH);
+        } else if floor_past(cfg.worst_medium, FAN_MEDIUM) {
+            speed = speed.max(FAN_MEDIUM);
+        }
+    }
+    let name = ["", "low", "medium", "high"][speed as usize];
+    (
+        speed,
+        format!(
+            "MyFan: {name} (average {avg:.0}, worst zone {worst:.1} °C off; {})",
+            parts.join(" ")
+        ),
+    )
+}
+
+/// While MyFan is selected and the unit is on, keep the fan at the speed
+/// MyFan picks, merged into any status write the plan already has.
+fn my_fan(v: &View, app: &AppState, auto_fan_ok: bool, plan: &mut Plan) {
+    if !app.my_fan_selected {
+        return;
+    }
+    let existing = plan
+        .writes
+        .iter()
+        .position(|r| r.register == SystemStatus::REG);
+    let p = match existing {
+        Some(i) => plan.writes[i].payload,
+        None => match desired_status(v) {
+            Some(p) => p,
+            None => return,
+        },
+    };
+    if p[0] != 1 {
+        return;
+    }
+    let (speed, why) = my_fan_speed(v, app, auto_fan_ok, p);
+    crate::log_debug!("{why}");
+    if p[2] == speed {
+        return;
+    }
+    let mut s = p;
+    s[2] = speed;
+    match existing {
+        Some(i) => plan.writes[i].payload = s,
+        None => plan.writes.push(write(v.unit, SystemStatus::REG, s)),
+    }
+    plan.log.push(why);
 }
 
 #[cfg(test)]
@@ -1500,5 +1660,233 @@ mod tests {
         assert!(evaluate(&st, Instant::now(), Some(23 * 60))
             .writes
             .is_empty());
+    }
+
+    // ---------------------------------------------------------- MyFan
+
+    /// Status payload with a given fan.
+    fn sf(on: bool, mode: u8, fan: u8, set: f32, my_zone: u8) -> String {
+        format!(
+            "0703abcde05{:02x}{mode:02x}{fan:02x}{:02x}{my_zone:02x}0100",
+            u8::from(on),
+            wire(set)
+        )
+    }
+
+    fn myfan() -> AppState {
+        AppState {
+            my_fan_enabled: true,
+            my_fan_selected: true,
+            ..AppState::default()
+        }
+    }
+
+    /// Eight sensor zones at 25 °C setpoint; `open[i]`, `temp[i]`.
+    fn eight(open: [bool; 8], temp: [f32; 8]) -> Vec<String> {
+        (0..8)
+            .map(|i| z(i as u8 + 1, open[i], 100, true, 25.0, Some(temp[i])))
+            .collect()
+    }
+
+    /// The fan MyFan sends for this system (None: no write).
+    fn fan_for(status: &str, zones: &[String], app: AppState) -> Option<u8> {
+        let st = bus(status, zones, app);
+        status_write(&evaluate(&st, Instant::now(), Some(NOON))).map(|p| p[2])
+    }
+
+    #[test]
+    fn my_fan_scenarios() {
+        let one = [true, false, false, false, false, false, false, false];
+        let all = [true; 8];
+        let cool_low = sf(true, MODE_COOL, FAN_LOW, 25.0, 0);
+        // 1. One zone open, 4 °C too warm: worst-zone floor → high.
+        let mut t = [25.0; 8];
+        t[0] = 29.0;
+        assert_eq!(fan_for(&cool_low, &eight(one, t), myfan()), Some(FAN_HIGH));
+        // 2. One zone open at setpoint: low (already low → no write).
+        assert_eq!(fan_for(&cool_low, &eight(one, [25.0; 8]), myfan()), None);
+        // 3. All open, all 4 °C too warm: high.
+        assert_eq!(
+            fan_for(&cool_low, &eight(all, [29.0; 8]), myfan()),
+            Some(FAN_HIGH)
+        );
+        // 4. All open, one at setpoint, rest too warm: average 87.5 → high.
+        let mut t = [29.0; 8];
+        t[0] = 25.0;
+        assert_eq!(fan_for(&cool_low, &eight(all, t), myfan()), Some(FAN_HIGH));
+        // 5. All open, one too warm, rest at setpoint: floor → high.
+        let mut t = [25.0; 8];
+        t[3] = 29.0;
+        assert_eq!(fan_for(&cool_low, &eight(all, t), myfan()), Some(FAN_HIGH));
+        // One zone 0.8 °C too warm: average low, floor → medium.
+        let mut t = [25.0; 8];
+        t[3] = 25.8;
+        assert_eq!(
+            fan_for(&cool_low, &eight(all, t), myfan()),
+            Some(FAN_MEDIUM)
+        );
+        // Heating reads the other way: zones too cold need air.
+        let heat_low = sf(true, MODE_HEAT, FAN_LOW, 25.0, 0);
+        let mut t = [25.0; 8];
+        t[0] = 22.0;
+        assert_eq!(fan_for(&heat_low, &eight(all, t), myfan()), Some(FAN_HIGH));
+        assert_eq!(
+            fan_for(&heat_low, &eight(all, [29.0; 8]), myfan()),
+            None,
+            "too warm when heating: no demand"
+        );
+        // Auto mode: either way.
+        let auto_low = sf(true, MODE_AUTO, FAN_LOW, 25.0, 0);
+        assert_eq!(fan_for(&auto_low, &eight(all, t), myfan()), Some(FAN_HIGH));
+    }
+
+    #[test]
+    fn my_fan_average_has_hysteresis_and_modes_override() {
+        // Zones without sensors: 4 × 100 % + 1 × 16 % open, 3 closed:
+        // average 52, just above the low limit (50) but inside the margin.
+        let mut zs: Vec<String> = (1..=4)
+            .map(|n| z(n, true, 100, false, 25.0, None))
+            .collect();
+        zs.push(z(5, true, 16, false, 25.0, None));
+        zs.extend((6..=8).map(|n| z(n, false, 0, false, 25.0, None)));
+        assert_eq!(
+            fan_for(&sf(true, MODE_COOL, FAN_LOW, 25.0, 0), &zs, myfan()),
+            None,
+            "stays low"
+        );
+        assert_eq!(
+            fan_for(&sf(true, MODE_COOL, FAN_MEDIUM, 25.0, 0), &zs, myfan()),
+            None,
+            "stays medium"
+        );
+        assert_eq!(
+            fan_for(&sf(true, MODE_COOL, FAN_HIGH, 25.0, 0), &zs, myfan()),
+            Some(FAN_MEDIUM)
+        );
+        // Vent: open sensor zones want full air.
+        let all = [true; 8];
+        assert_eq!(
+            fan_for(
+                &sf(true, MODE_VENT, FAN_LOW, 25.0, 0),
+                &eight(all, [25.0; 8]),
+                myfan()
+            ),
+            Some(FAN_HIGH)
+        );
+        // Dry: low.
+        assert_eq!(
+            fan_for(
+                &sf(true, MODE_DRY, FAN_HIGH, 25.0, 0),
+                &eight(all, [29.0; 8]),
+                myfan()
+            ),
+            Some(FAN_LOW)
+        );
+        // Quiet night running: low.
+        let quiet = AppState {
+            quiet_night_running: true,
+            ..myfan()
+        };
+        let mut st = bus(
+            &sf(true, MODE_VENT, FAN_HIGH, 25.0, 0),
+            &eight(all, [29.0; 8]),
+            quiet,
+        );
+        st.app.quiet_night_enabled = true;
+        st.app.quiet_night_saved = None;
+        let (speed, _) = my_fan_speed(
+            &view(&st, Instant::now()).unwrap(),
+            &st.app,
+            true,
+            [1, MODE_VENT, FAN_HIGH, 50, 0, 1, 0],
+        );
+        assert_eq!(speed, FAN_LOW);
+        // Switched off but selected: auto, or high without an auto fan.
+        let off = AppState {
+            my_fan_enabled: false,
+            ..myfan()
+        };
+        let cool_low = sf(true, MODE_COOL, FAN_LOW, 25.0, 0);
+        assert_eq!(
+            fan_for(&cool_low, &eight(all, [29.0; 8]), off.clone()),
+            Some(FAN_AUTO)
+        );
+        let mut st = bus(&cool_low, &eight(all, [29.0; 8]), off);
+        st.auto_fan_unsupported = true;
+        assert_eq!(
+            status_write(&evaluate(&st, Instant::now(), Some(NOON))).map(|p| p[2]),
+            Some(FAN_HIGH)
+        );
+        // Not selected, or unit off: MyFan does nothing.
+        let not_sel = AppState {
+            my_fan_selected: false,
+            ..myfan()
+        };
+        assert_eq!(fan_for(&cool_low, &eight(all, [29.0; 8]), not_sel), None);
+        assert_eq!(
+            fan_for(
+                &sf(false, MODE_COOL, FAN_LOW, 25.0, 0),
+                &eight(all, [29.0; 8]),
+                myfan()
+            ),
+            None
+        );
+        // MyZone wants full air even at setpoint.
+        let one = [false, true, false, false, false, false, false, false];
+        let mz = sf(true, MODE_COOL, FAN_HIGH, 25.0, 2);
+        assert_eq!(
+            fan_for(&mz, &eight(one, [25.0; 8]), myfan()),
+            Some(FAN_LOW),
+            "1 of 8 at 100: low"
+        );
+    }
+
+    #[test]
+    fn my_fan_shares_my_autos_status_write() {
+        let zones = [
+            z(1, true, 100, true, 20.0, Some(24.5)),
+            z(2, true, 100, true, 20.0, Some(26.0)),
+        ];
+        let app = AppState {
+            my_fan_enabled: true,
+            my_fan_selected: true,
+            ..my_auto(false)
+        };
+        let st = bus(&sf(true, MODE_HEAT, FAN_LOW, 20.0, 1), &zones, app);
+        let p = evaluate(&st, Instant::now(), Some(NOON));
+        let statuses: Vec<_> = p
+            .writes
+            .iter()
+            .filter(|r| r.register == SystemStatus::REG)
+            .collect();
+        assert_eq!(statuses.len(), 1, "one combined status write");
+        let s = statuses[0].payload;
+        assert_eq!(
+            (s[1], s[2]),
+            (MODE_COOL, FAN_HIGH),
+            "MyAuto's cool and MyFan's high together"
+        );
+    }
+
+    #[test]
+    fn my_fan_settings_are_validated() {
+        let mut s = crate::state::MyFanSettings::default();
+        assert!(s.valid());
+        s.low_max = 80.0;
+        assert!(!s.valid(), "low above medium");
+        let s = crate::state::MyFanSettings {
+            band: 0.0,
+            ..Default::default()
+        };
+        assert!(!s.valid());
+        let mut app = AppState {
+            my_fan: crate::state::MyFanSettings {
+                worst_medium: 3.0, // above worst_high
+                ..Default::default()
+            },
+            ..AppState::default()
+        };
+        assert!(app.normalize().iter().any(|f| f.contains("MyFan")));
+        assert!(app.my_fan.valid());
     }
 }
