@@ -132,7 +132,6 @@ pub fn parse(xml: &str, unit: (u8, u32), mirror: &HashMap<RegKey, Record>) -> Ve
             set(&mut s[5], num(xml, "FAstatus"));
             set(&mut s[6], num(xml, "systemID"));
             out.push(record(unit, 0x05, s));
-            // 02 unit type (byte 0), as the register transport reports it.
             // 02 unit type (byte 0) and activation status (byte 1), as the
             // register transport reports them (aa_interop register 02).
             let ut = num(xml, "zoneStationHasUnitControl");

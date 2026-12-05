@@ -265,15 +265,22 @@ pub fn system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value,
     for key in feature_keys(st.offered) {
         ac.remove(key);
     }
-    // Unit type (register 02 byte 0; on legacy boxes zoneStationHasUnitControl).
+    // Register 02 (aa_interop): unit type (byte 0; on legacy boxes
+    // zoneStationHasUnitControl), activation status (byte 1; legacy
+    // activationCodeStatus), dictionary firmware major/minor (bytes 2–3).
     // Only once the box has reported it: never a guess.
     if let Some(r) = st.unit.and_then(|u| st.registers.get(&(u.0, u.1, 0x02, 0))) {
         ac.insert("unitType".into(), json!(r.payload[0]));
-        // Activation status (byte 1). Only "no code" (0) has been seen on a
-        // real system ("noCode"); the strings for 1 (code enabled) and 2
-        // (expired) are unknown, so those are not reported.
-        if r.payload[1] == 0 {
-            ac.insert("activationCodeStatus".into(), json!("noCode"));
+        // The strings the official app expects. Only 0 has been seen on a
+        // real system; 1 and 2 are unverified (older docs had them swapped).
+        if let Some(a) = activation_name(r.payload[1]) {
+            ac.insert("activationCodeStatus".into(), json!(a));
+        }
+        // Legacy XML has no firmware revision: report it only from a
+        // register box (unverified on a real one).
+        if !st.legacy {
+            ac.insert("dbFWRevMajor".into(), json!(r.payload[2]));
+            ac.insert("dbFWRevMinor".into(), json!(r.payload[3]));
         }
     }
     // MyFan is run by ductbridge: switched in the app's options, and while
@@ -865,6 +872,16 @@ fn zone_write(
 }
 
 /// The tablet's reply to a set request.
+/// Activation status (register 02 byte 1) as the official app expects it.
+fn activation_name(v: u8) -> Option<&'static str> {
+    match v {
+        0 => Some("noCode"),
+        1 => Some("codeEnabled"),
+        2 => Some("expired"),
+        _ => None,
+    }
+}
+
 pub fn ack(request: &str, result: &Result<(), String>) -> Value {
     match result {
         Ok(()) => json!({ "ack": true, "request": request }),
@@ -1110,15 +1127,33 @@ pub(crate) mod tests {
         let i = &d["aircons"]["ac1"]["info"];
         assert_eq!(i["unitType"], 25);
         assert_eq!(i["activationCodeStatus"], "noCode");
+        assert_eq!(
+            (i["dbFWRevMajor"].clone(), i["dbFWRevMinor"].clone()),
+            (json!(0), json!(0))
+        );
         {
-            // Activation code set (1): its string is unknown, so not reported.
-            let mut st = st.clone();
-            let r = Record::parse("0703abcde0219010000000000").unwrap();
-            st.registers.insert(crate::session::key_of(&r), r);
-            let d = sd(&st, &ApiInfo::default()).unwrap();
-            assert!(d["aircons"]["ac1"]["info"]
-                .get("activationCodeStatus")
-                .is_none());
+            // Every activation status the app knows; others left out.
+            // Firmware revision from bytes 2–3, but not on a legacy box.
+            for (rec, want) in [
+                ("0703abcde0213010305000000", Some("codeEnabled")),
+                ("0703abcde0213020305000000", Some("expired")),
+                ("0703abcde0213030305000000", None),
+            ] {
+                let mut st = st.clone();
+                let r = Record::parse(rec).unwrap();
+                st.registers.insert(crate::session::key_of(&r), r);
+                let d = sd(&st, &ApiInfo::default()).unwrap();
+                let i = &d["aircons"]["ac1"]["info"];
+                assert_eq!(i["unitType"], 19);
+                assert_eq!(i.get("activationCodeStatus").and_then(|v| v.as_str()), want);
+                assert_eq!(
+                    (i["dbFWRevMajor"].clone(), i["dbFWRevMinor"].clone()),
+                    (json!(3), json!(5))
+                );
+                st.legacy = true;
+                let d = sd(&st, &ApiInfo::default()).unwrap();
+                assert!(d["aircons"]["ac1"]["info"].get("dbFWRevMajor").is_none());
+            }
         }
         // A fan 5 reported by the box is shown as autoAA (display only); it
         // is not MyFan running.
