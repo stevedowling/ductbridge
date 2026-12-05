@@ -1,0 +1,285 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:ductbridge_app/src/app.dart';
+import 'package:ductbridge_app/src/api/client.dart';
+import 'package:ductbridge_app/src/model/system.dart';
+import 'package:ductbridge_app/src/state/controller.dart';
+import 'package:ductbridge_app/src/state/store.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'fake_ductbridge.dart';
+
+Future<FakeDuctbridge> launch(
+  WidgetTester tester, {
+  FakeDuctbridge? fake,
+  EndpointStore? store,
+  Size size = const Size(400, 860),
+}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final f = fake ?? FakeDuctbridge();
+  await tester.pumpWidget(
+    DuctbridgeApp(
+      store: store ?? MemoryEndpointStore(testEndpoint),
+      clientFactory: (e) => DuctbridgeClient(e, httpClient: f),
+      resolve: (_) async => [InternetAddress('192.168.1.20')],
+    ),
+  );
+  await tester.pump();
+  await tester.pump();
+  return f;
+}
+
+/// Unmounts the app so its poll timer stops.
+Future<void> close(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox());
+  await tester.pump(const Duration(seconds: 5));
+}
+
+void main() {
+  testWidgets('first launch: connect, then control', (tester) async {
+    final store = MemoryEndpointStore();
+    await launch(tester, store: store);
+    expect(find.text('Connect to ductbridge'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), 'http://8.8.8.8');
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('on the internet'), findsOneWidget);
+    expect(store.endpoint, isNull);
+
+    await tester.enterText(find.byType(TextField), '192.168.1.20');
+    await tester.tap(find.text('Connect'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    expect(store.endpoint, testEndpoint);
+    expect(find.text('Zone 1'), findsOneWidget);
+    expect(find.text('24.0°'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('power shows at once and is sent', (tester) async {
+    final fake = await launch(tester);
+    fake.applyWrites = false;
+    expect(find.text('Off'), findsOneWidget);
+    await tester.tap(find.byTooltip('Turn on'));
+    await tester.pump();
+    expect(find.text('Cooling'), findsOneWidget);
+    await tester.pump();
+    expect(fake.setAirconBodies.single, {
+      'ac1': {
+        'info': {'state': 'on'},
+      },
+    });
+    // Still unconfirmed after a poll: the user's choice stays shown.
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.text('Cooling'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('setpoint taps are debounced into one request', (tester) async {
+    final fake = await launch(tester);
+    for (var i = 0; i < 3; i++) {
+      await tester.tap(find.byTooltip('Cooler'));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text('22.5°'), findsOneWidget);
+    expect(fake.setAirconBodies, isEmpty);
+    await tester.pump(const Duration(seconds: 1));
+    expect(fake.setAirconBodies.single, {
+      'ac1': {
+        'info': {'setTemp': 22.5},
+      },
+    });
+    await close(tester);
+  });
+
+  testWidgets('a refusal reverts and says why', (tester) async {
+    final fake = await launch(tester);
+    fake.refuse = 'this system has no fresh air';
+    await tester.scrollUntilVisible(
+      find.text('Fresh air'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.text('Fresh air'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(SwitchListTile, 'Fresh air'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('no fresh air'), findsOneWidget);
+    final tile = tester.widget<SwitchListTile>(
+      find.widgetWithText(SwitchListTile, 'Fresh air'),
+    );
+    expect(tile.value, isFalse);
+    await close(tester);
+  });
+
+  testWidgets('zones: open, star and percent', (tester) async {
+    final fake = await launch(tester);
+    // Zone 4 is closed.
+    await tester.tap(find.byType(Switch).at(3));
+    await tester.pump();
+    await tester.pump();
+    expect(fake.setAirconBodies.last, {
+      'ac1': {
+        'zones': {
+          'z04': {'state': 'open'},
+        },
+      },
+    });
+    await tester.tap(find.byTooltip('Make the unit follow this room').first);
+    await tester.pump();
+    await tester.pump();
+    expect(fake.setAirconBodies.last, {
+      'ac1': {
+        'info': {'myZone': 1},
+      },
+    });
+    await close(tester);
+  });
+
+  testWidgets('lost connection shows a banner and keeps the data', (
+    tester,
+  ) async {
+    final fake = await launch(tester);
+    fake.offline = true;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+    expect(find.text('Connection lost'), findsOneWidget);
+    expect(find.text('Zone 1'), findsOneWidget);
+    fake.offline = false;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+    expect(find.text('Connection lost'), findsNothing);
+    await close(tester);
+  });
+
+  testWidgets('timers sheet sets an off timer', (tester) async {
+    final fake = await launch(tester);
+    await tester.tap(find.text('Turn on later'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('2 h').last);
+    await tester.pump();
+    await tester.pump();
+    expect(fake.setAirconBodies.last, {
+      'ac1': {
+        'info': {'countDownToOff': 120},
+      },
+    });
+    await close(tester);
+  });
+
+  testWidgets('a scene waits for a setpoint edit still debouncing', (
+    tester,
+  ) async {
+    final fake = FakeDuctbridge();
+    final c = AirconController(clientFor(fake));
+    await c.refresh();
+    c.setSetTemp(25);
+    unawaited(
+      c.runScene(const Scene(id: 'sa', name: 'Evening', builtIn: false)),
+    );
+    await tester.pump(const Duration(seconds: 2));
+    final paths = [
+      for (final r in fake.requests)
+        if (r.url.path != '/getSystemData') r.url.path,
+    ];
+    expect(paths, ['/setAircon', '/runScene']);
+    c.dispose();
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('after a scene, earlier edits stop overriding the report', (
+    tester,
+  ) async {
+    final fake = FakeDuctbridge()..applyWrites = false;
+    final c = AirconController(clientFor(fake));
+    await c.refresh();
+    c.setSetTemp(25);
+    expect(c.data!.aircon.info.setTemp, 25);
+    unawaited(
+      c.runScene(const Scene(id: 'sa', name: 'Evening', builtIn: false)),
+    );
+    await tester.pump(const Duration(seconds: 2));
+    expect(c.data!.aircon.info.setTemp, 24);
+    c.dispose();
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('offline: still scrolls, and a change says why it was not sent', (
+    tester,
+  ) async {
+    final fake = await launch(tester);
+    fake.offline = true;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+    final before = fake.requests.length;
+    await tester.scrollUntilVisible(
+      find.text('Fresh air'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.text('Fresh air'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(SwitchListTile, 'Fresh air'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Not connected to ductbridge'), findsOneWidget);
+    expect(
+      fake.requests.skip(before).where((r) => r.url.path != '/getSystemData'),
+      isEmpty,
+    );
+    await close(tester);
+  });
+
+  testWidgets('smart auto: zones show the shared target, not their own', (
+    tester,
+  ) async {
+    final fake = FakeDuctbridge();
+    final info = ((fake.system['aircons'] as Map)['ac1'] as Map)['info'] as Map;
+    info['mode'] = 'myauto';
+    info['myAutoModeEnabled'] = true;
+    await launch(tester, fake: fake, size: const Size(1280, 800));
+    expect(find.byTooltip('Zone 1: warmer'), findsNothing);
+    expect(find.textContaining('smart auto'), findsNWidgets(2));
+    await close(tester);
+  });
+
+  testWidgets('zone switches are labelled with the zone', (tester) async {
+    final handle = tester.ensureSemantics();
+    await launch(tester, size: const Size(1280, 800));
+    expect(find.bySemanticsLabel(RegExp('Zone 3 open')), findsOneWidget);
+    handle.dispose();
+    await close(tester);
+  });
+
+  testWidgets('smart mode fits a 320 px phone', (tester) async {
+    final fake = FakeDuctbridge();
+    final info = ((fake.system['aircons'] as Map)['ac1'] as Map)['info'] as Map;
+    info['mode'] = 'myauto';
+    info['myAutoModeEnabled'] = true;
+    await launch(tester, fake: fake, size: const Size(320, 640));
+    expect(find.text('Cool above'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await close(tester);
+  });
+
+  for (final size in const [Size(320, 640), Size(1280, 800), Size(800, 1280)]) {
+    testWidgets('lays out without overflow at $size', (tester) async {
+      await launch(tester, size: size);
+      expect(tester.takeException(), isNull);
+      await tester.scrollUntilVisible(
+        find.text('Zone 4'),
+        200,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(tester.takeException(), isNull);
+      await close(tester);
+    });
+  }
+}

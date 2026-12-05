@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ductbridge's tablet API is plain HTTP on the local network, so cleartext
+  must be allowed. The app itself only sends it to private addresses
+  (lib/src/api/endpoint.dart: checkPrivate). System CAs only, no user CAs.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system"/>
+        </trust-anchors>
+    </base-config>
+</network-security-config>

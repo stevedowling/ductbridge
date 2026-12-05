@@ -1,0 +1,109 @@
+import 'package:ductbridge_app/src/model/system.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'fake_ductbridge.dart';
+
+void main() {
+  test('parses the simulator reply', () {
+    final d = SystemData.tryParse(fixture())!;
+    final info = d.aircon.info;
+    expect(d.name, 'ductbridge');
+    expect(info.name, 'Aircon');
+    expect(info.on, isFalse);
+    expect(info.mode, Mode.cool);
+    expect(info.fan, Fan.medium);
+    expect(info.setTemp, 24);
+    expect(info.freshAir, isFalse);
+    expect(info.climateControl, isFalse);
+    expect(info.myAuto, isFalse);
+    expect(info.quietNight, isFalse);
+    expect(info.smartFanEnabled, isFalse);
+    expect(info.filterClean, isFalse);
+    expect(info.errorCode, isEmpty);
+    expect(d.aircon.zones.map((z) => z.key), ['z01', 'z02', 'z03', 'z04']);
+    final z1 = d.aircon.zones.first;
+    expect(z1.hasSensor, isTrue);
+    expect(z1.measuredTemp, 25.4);
+    expect(z1.setTemp, 23);
+    final z3 = d.aircon.zone(3)!;
+    expect(z3.hasSensor, isFalse);
+    expect(z3.percent, 60);
+    expect(d.aircon.zone(4)!.open, isFalse);
+  });
+
+  test('features left out by ductbridge are null', () {
+    final j = fixture();
+    final info = ((j['aircons'] as Map)['ac1'] as Map)['info'] as Map;
+    info
+      ..remove('quietNightModeEnabled')
+      ..remove('myAutoModeEnabled')
+      ..['freshAirStatus'] = 'none';
+    final i = SystemData.tryParse(j)!.aircon.info;
+    expect(i.quietNight, isNull);
+    expect(i.myAuto, isNull);
+    expect(i.freshAir, isNull);
+  });
+
+  test('not ductbridge', () {
+    expect(SystemData.tryParse(null), isNull);
+    expect(SystemData.tryParse({'aircons': {}}), isNull);
+    expect(SystemData.tryParse([1]), isNull);
+  });
+
+  test('tolerates bad zone keys and types', () {
+    final j = fixture();
+    final zones = ((j['aircons'] as Map)['ac1'] as Map)['zones'] as Map;
+    zones['z1'] = {'name': 'alias'};
+    zones['z11'] = {};
+    (zones['z02'] as Map)['value'] = 'x';
+    final d = SystemData.tryParse(j)!;
+    expect(d.aircon.zones.length, 4);
+    expect(d.aircon.zone(2)!.percent, 0);
+  });
+
+  test('withAirconPatch overlays without changing the original', () {
+    final d = SystemData.tryParse(fixture())!;
+    final p = d.withAirconPatch({
+      'info': {'state': 'on', 'setTemp': 21.5},
+      'zones': {
+        'z03': {'value': 80},
+      },
+    });
+    expect(p.aircon.info.on, isTrue);
+    expect(p.aircon.info.setTemp, 21.5);
+    expect(p.aircon.zone(3)!.percent, 80);
+    expect(d.aircon.info.on, isFalse);
+    expect(d.aircon.zone(3)!.percent, 60);
+  });
+
+  test(
+    'scenes: custom in order, built-ins only with aircon settings, undo last',
+    () {
+      final j = fixture();
+      final my = j['myScenes'] as Map<String, Object?>;
+      final scenes = my['scenes'] as Map<String, Object?>;
+      scenes['sa'] = {'id': 'sa', 'name': 'Evening'};
+      scenes['sb'] = {'id': 'sb', 'name': 'Morning'};
+      scenes['s0'] = {'id': 's0', 'name': 'MyUndo'};
+      (scenes['s2'] as Map)['aircons'] = {
+        'ac1': {
+          'info': {'state': 'off'},
+        },
+      };
+      my['scenesOrder'] = ['sb', 'sa', 's1', 'sb', 'missing'];
+      final s = SystemData.tryParse(j)!.scenes;
+      expect(s.map((x) => x.id), ['sb', 'sa', 's2', 's0']);
+      expect(s.last.isUndo, isTrue);
+    },
+  );
+
+  test('effective mode under smart auto', () {
+    final j = fixture();
+    final info = ((j['aircons'] as Map)['ac1'] as Map)['info'] as Map;
+    info['mode'] = 'myauto';
+    info['myAutoModeCurrentSetMode'] = 'heat';
+    final i = SystemData.tryParse(j)!.aircon.info;
+    expect(i.mode, Mode.myAuto);
+    expect(i.effectiveMode, Mode.heat);
+  });
+}

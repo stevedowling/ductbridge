@@ -61,7 +61,9 @@ src/lib.rs        module wiring + describe() for logs
 src/bin/ductbridge.rs           bus daemon (opens port, reconnects, runs bridge)
 src/bin/ductbridge-monitor.rs   listen-only bus monitor (never transmits)
 packaging/        systemd unit, example config, INSTALL.md, pitest.py (on-Pi checks)
+app/              Flutter companion app (Android, iOS, Linux); see app/README.md
 .github/workflows/ci.yml        fmt, clippy, test, aarch64 cross-build, release on v* tag
+.github/workflows/app.yml       app: format, analyze, test; Linux, APK, iOS builds
 ```
 
 ## Protocol facts (confirmed)
@@ -551,6 +553,18 @@ Each logs a line containing "unverified" when it acts.
   `runLightScene` as implemented, and MyWelcome/MyGoodbye stay visible with
   saved custom scenes listed; a scene timer starts it on its days; the stop time turns the
   unit off; a manual run after the stop time does not stop it the next day.
+
+## Companion app (`app/`)
+
+Flutter (3.50, `package:material_ui`), Android, iOS and Linux. Uses only
+the tablet API (`getSystemData`, `setAircon`, `runScene`), so it needs no
+ductbridge changes. v1 is direct HTTP and refuses non-private addresses
+(names are resolved; every address must be private); v2 adds Cloudflare
+Access (HTTPS + service-token headers via `Endpoint.headers`, token in the
+platform keystore). Changes are shown optimistically (`PendingChanges`,
+25 s) until a poll reflects them; setpoints/percent are debounced. Every
+change: `dart format`, `flutter analyze`, `flutter test` must pass (run in
+`app/`); add tests with each fix or feature.
 
 ## Next: milestone 4 — install
 
