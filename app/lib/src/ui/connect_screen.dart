@@ -4,7 +4,10 @@ import '../api/client.dart';
 import '../api/endpoint.dart';
 
 /// Makes a client for an endpoint (injected so tests need no network).
-typedef ClientFactory = DuctbridgeClient Function(Endpoint e);
+typedef ClientFactory = DuctbridgeClient Function(
+  Endpoint e, {
+  Duration timeout,
+});
 
 /// Asks for ductbridge's address and checks it answers before saving.
 class ConnectScreen extends StatefulWidget {
@@ -14,12 +17,16 @@ class ConnectScreen extends StatefulWidget {
     required this.onConnected,
     this.initial,
     this.resolve = systemResolver,
+    this.onUseRemote,
   });
 
   final ClientFactory clientFactory;
-  final ValueChanged<Endpoint> onConnected;
-  final Endpoint? initial;
+  final ValueChanged<LocalEndpoint> onConnected;
+  final LocalEndpoint? initial;
   final Resolver resolve;
+
+  /// Shown as "Away from home?" when set.
+  final VoidCallback? onUseRemote;
 
   @override
   State<ConnectScreen> createState() => _ConnectScreenState();
@@ -80,7 +87,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: widget.initial != null ? AppBar() : null,
+      appBar: Navigator.canPop(context) ? AppBar() : null,
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -143,6 +150,16 @@ class _ConnectScreenState extends State<ConnectScreen> {
                             )
                           : const Text('Connect'),
                     ),
+                    if (widget.onUseRemote != null) ...[
+                      const SizedBox(height: 16),
+                      TextButton.icon(
+                        onPressed: _busy ? null : widget.onUseRemote,
+                        icon: const Icon(Icons.cloud_outlined),
+                        label: const Text(
+                          'Away from home? Set up remote access',
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

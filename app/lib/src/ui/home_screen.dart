@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../api/client.dart' show Via;
 import '../model/system.dart';
 import '../state/controller.dart';
 import 'climate_card.dart';
@@ -70,6 +71,14 @@ class _HomeScreenState extends State<HomeScreen> {
           appBar: AppBar(
             title: Text(data?.name ?? 'ductbridge'),
             actions: [
+              if (c.via == Via.remote)
+                const Tooltip(
+                  message: 'Connected through Cloudflare',
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 8),
+                    child: Icon(Icons.cloud_done_outlined),
+                  ),
+                ),
               IconButton(
                 icon: const Icon(Icons.settings_outlined),
                 tooltip: 'Settings',

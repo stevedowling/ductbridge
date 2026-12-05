@@ -25,9 +25,13 @@ class FakeDuctbridge extends http.BaseClient {
   String? refuse;
   bool offline = false;
 
+  /// When set, every request waits for it before answering.
+  Future<void>? gate;
+
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     requests.add(request);
+    if (gate != null) await gate;
     if (offline) throw const SocketException('offline');
     final path = request.url.path;
     final raw = request.url.query;
@@ -77,7 +81,7 @@ class FakeDuctbridge extends http.BaseClient {
   }
 }
 
-const testEndpoint = Endpoint(host: '192.168.1.20');
+const testEndpoint = LocalEndpoint(host: '192.168.1.20');
 
 DuctbridgeClient clientFor(FakeDuctbridge fake) =>
     DuctbridgeClient(testEndpoint, httpClient: fake);

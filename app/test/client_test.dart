@@ -137,7 +137,7 @@ void main() {
     final fake = FakeDuctbridge();
     var dns = '192.168.1.30';
     final c = DuctbridgeClient(
-      const Endpoint(host: 'pi.lan'),
+      const LocalEndpoint(host: 'pi.lan'),
       httpClient: fake,
       resolve: (_) async => [InternetAddress(dns)],
     );
@@ -153,7 +153,7 @@ void main() {
   test('a saved public address sends nothing', () async {
     final fake = FakeDuctbridge();
     final c = DuctbridgeClient(
-      const Endpoint(host: '1.1.1.1'),
+      const LocalEndpoint(host: '1.1.1.1'),
       httpClient: fake,
     );
     await expectLater(c.fetchSystem(), throwsA(isA<NotAllowedException>()));
@@ -163,7 +163,7 @@ void main() {
   test('IPv6 hosts are bracketed in the request URI', () async {
     final fake = FakeDuctbridge();
     await DuctbridgeClient(
-      const Endpoint(host: 'fd00::5', port: 8080),
+      const LocalEndpoint(host: 'fd00::5', port: 8080),
       httpClient: fake,
     ).fetchSystem();
     expect(

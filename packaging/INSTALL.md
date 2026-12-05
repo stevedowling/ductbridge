@@ -6,7 +6,7 @@ Ethernet, USB-RS485 adapter (FTDI or CH340).
 > Nothing here has been tested against a real control box yet. Keep the
 > original tablet so you can plug it back in.
 
-> The phone app will only work on your home network after the swap, and push alerts stop. Both need Advantage Air's cloud, which only the original tablet is signed in to. To use the app from outside, make the Pi a VPN server: see [9. Use the app away from home](#9-use-the-app-away-from-home).
+> The phone app will only work on your home network after the swap, and push alerts stop. Both need Advantage Air's cloud, which only the original tablet is signed in to. To use the app from outside, make the Pi a VPN server, or for the companion app use Cloudflare Access: see [9. Use the app away from home](#9-use-the-app-away-from-home).
 
 ## 0. Try it without the hardware (optional)
 
@@ -349,6 +349,8 @@ issue.
 
 The Pi can be the way in from outside as well. With a VPN running on the Pi, a phone away from home reaches the Pi's port 2025 just as it does on your Wi-Fi. Air-conditioning control never depends on the VPN or the internet: if either is down, the system keeps working at home.
 
+### VPN
+
 Tailscale is the simplest: it needs no port forwarding on your router. It makes the Pi reachable at its usual home address and nothing else on your network. On the Pi, with the Pi's home address in place of `192.168.1.20`:
 
 ```bash
@@ -363,6 +365,29 @@ Approve the route in the Tailscale admin console, and turn off key expiry for th
 WireGuard on the Pi works too, but needs a UDP port forwarded on your router and a fixed public address or dynamic DNS.
 
 Not yet known: whether the app finds the system over a VPN by itself, or only once it has seen it on your Wi-Fi. Open the app on your Wi-Fi first, then try it on mobile data with the VPN on.
+
+### Cloudflare Access (companion app only)
+
+The companion app in [`app/`](../app/README.md) can also reach ductbridge through a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) protected by Cloudflare Access, with no VPN on the phone and no port forwarded on your router. The app sends a service token (`CF-Access-Client-Id` and `CF-Access-Client-Secret`) with every request over HTTPS. The official phone app and Home Assistant cannot send these headers, so for them use a VPN. You need a domain on Cloudflare.
+
+1. In Cloudflare Zero Trust, create a tunnel and install `cloudflared` on the Pi with the command the dashboard shows.
+2. Publish only the tablet API the app uses, not the web app or anything else on the Pi. In a locally managed tunnel's `config.yml` (a dashboard-managed tunnel has the same fields under its published application routes), with your own host name:
+
+   ```yaml
+   ingress:
+     - hostname: aircon.example.com
+       path: ^/(getSystemData|setAircon|runScene)$
+       service: http://localhost:2025
+     - service: http_status:404
+   ```
+
+   `path` is a regular expression; the last rule answers everything else with 404.
+3. Create a service token (**Zero Trust** > **Access controls** > **Service credentials** > **Service Tokens**). Copy the Client ID and Client Secret: the secret is shown only once. Note its expiry.
+4. Create a self-hosted application (**Access controls** > **Applications**) for `aircon.example.com` with a policy whose action is **Service Auth** and whose rule includes that service token. With the action set to Allow instead, Access asks for a login and the app gets a redirect, which it reports as a refused token.
+5. Recommended: turn on **Strict service token authentication** (**Access controls** > **Access settings**; on by default for organizations created since October 2026). It applies to the whole organization: a bad token then gets 401/403 instead of a redirect to a login page, and only Service Auth policies let a token through.
+6. In the app: Settings, Remote access (or "Away from home?" on first launch). Enter `aircon.example.com` and the two token values, then Test and save.
+
+With both a home address and remote access set up, the app tries home first (3 s), falls back to Cloudflare, and checks home again every minute. A change that cannot reach home is resent through Cloudflare. The token is kept in the phone's keystore (Keychain on iOS, Android Keystore, the Secret Service on Linux, which needs GNOME Keyring or KWallet running). Revoke the token in Cloudflare if a phone is lost; removing remote access in the app only deletes the device's copy.
 
 ## Troubleshooting
 

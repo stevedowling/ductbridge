@@ -558,11 +558,16 @@ Each logs a line containing "unverified" when it acts.
 
 Flutter (3.50, `package:material_ui`), Android, iOS and Linux. Uses only
 the tablet API (`getSystemData`, `setAircon`, `runScene`), so it needs no
-ductbridge changes. v1 is direct HTTP and refuses non-private addresses
-(names are resolved; every address must be private); v2 adds Cloudflare
-Access (HTTPS + service-token headers via `Endpoint.headers`, token in the
-platform keystore). Changes are shown optimistically (`PendingChanges`,
-25 s) until a poll reflects them; setpoints/percent are debounced. Every
+ductbridge changes. Home (`LocalEndpoint`): direct HTTP, refuses
+non-private addresses on every request (names are resolved; every address
+must be private). Remote (`AccessEndpoint`): Cloudflare Access, HTTPS +
+`CF-Access-Client-Id/Secret` headers, token only in the platform keystore
+(`SecretStore`; Linux needs a Secret Service, else saving is refused);
+redirect/401/403 → `AccessDeniedException`. Both set: `FailoverClient`
+(home first with 3 s timeout, remote on unreachable/not-allowed, home
+rechecked every 60 s; `setAircon` resent remotely, scenes not). Tunnel and
+Access setup in INSTALL.md section 9. Changes are shown optimistically
+(`PendingChanges`, 25 s) until a poll reflects them; setpoints/percent are debounced. Every
 change: `dart format`, `flutter analyze`, `flutter test` must pass (run in
 `app/`); add tests with each fix or feature.
 

@@ -5,26 +5,29 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('parseAddress', () {
-    Endpoint ok(String s) => parseAddress(s).endpoint!;
+    LocalEndpoint ok(String s) => parseAddress(s).endpoint!;
     String err(String s) => parseAddress(s).error!;
 
     test('IPv4 with and without port', () {
-      expect(ok('192.168.1.20'), const Endpoint(host: '192.168.1.20'));
+      expect(ok('192.168.1.20'), const LocalEndpoint(host: '192.168.1.20'));
       expect(
         ok(' 192.168.1.20:8080 '),
-        const Endpoint(host: '192.168.1.20', port: 8080),
+        const LocalEndpoint(host: '192.168.1.20', port: 8080),
       );
-      expect(ok('http://10.0.0.5/'), const Endpoint(host: '10.0.0.5'));
+      expect(ok('http://10.0.0.5/'), const LocalEndpoint(host: '10.0.0.5'));
     });
 
     test('host names are lower-cased', () {
-      expect(ok('DuctBridge.local'), const Endpoint(host: 'ductbridge.local'));
-      expect(ok('pi'), const Endpoint(host: 'pi'));
+      expect(
+        ok('DuctBridge.local'),
+        const LocalEndpoint(host: 'ductbridge.local'),
+      );
+      expect(ok('pi'), const LocalEndpoint(host: 'pi'));
     });
 
     test('IPv6', () {
-      expect(ok('[fe80::1]:2025'), const Endpoint(host: 'fe80::1'));
-      expect(ok('fd00::5'), const Endpoint(host: 'fd00::5'));
+      expect(ok('[fe80::1]:2025'), const LocalEndpoint(host: 'fe80::1'));
+      expect(ok('fd00::5'), const LocalEndpoint(host: 'fd00::5'));
     });
 
     test('refuses paths, credentials, other schemes and bad ports', () {
@@ -46,14 +49,14 @@ void main() {
 
     test('json round-trips and rejects junk', () {
       for (final e in const [
-        Endpoint(host: 'pi.lan', port: 81),
-        Endpoint(host: 'fd00::5', port: 8080),
-        Endpoint(host: 'fd00::5'),
+        LocalEndpoint(host: 'pi.lan', port: 81),
+        LocalEndpoint(host: 'fd00::5', port: 8080),
+        LocalEndpoint(host: 'fd00::5'),
       ]) {
-        expect(Endpoint.fromJson(e.toJson()), e);
+        expect(LocalEndpoint.fromJson(e.toJson()), e);
       }
-      expect(Endpoint.fromJson({'host': 'a b', 'port': 1}), isNull);
-      expect(Endpoint.fromJson('x'), isNull);
+      expect(LocalEndpoint.fromJson({'host': 'a b', 'port': 1}), isNull);
+      expect(LocalEndpoint.fromJson('x'), isNull);
     });
   });
 
@@ -98,7 +101,7 @@ void main() {
     test('private IP is fine without DNS', () async {
       expect(
         await checkPrivate(
-          const Endpoint(host: '192.168.1.2'),
+          const LocalEndpoint(host: '192.168.1.2'),
           resolve: (_) => throw StateError('no DNS'),
         ),
         isNull,
@@ -107,13 +110,13 @@ void main() {
 
     test('public IP is refused', () async {
       expect(
-        await checkPrivate(const Endpoint(host: '1.1.1.1')),
+        await checkPrivate(const LocalEndpoint(host: '1.1.1.1')),
         contains('internet'),
       );
     });
 
     test('names must resolve only to private addresses', () async {
-      const e = Endpoint(host: 'pi.example.com');
+      const e = LocalEndpoint(host: 'pi.example.com');
       expect(await checkPrivate(e, resolve: to(['192.168.1.9'])), isNull);
       expect(
         await checkPrivate(e, resolve: to(['192.168.1.9', '1.2.3.4'])),
