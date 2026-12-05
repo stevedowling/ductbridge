@@ -269,6 +269,12 @@ pub fn system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value,
     // Only once the box has reported it: never a guess.
     if let Some(r) = st.unit.and_then(|u| st.registers.get(&(u.0, u.1, 0x02, 0))) {
         ac.insert("unitType".into(), json!(r.payload[0]));
+        // Activation status (byte 1). Only "no code" (0) has been seen on a
+        // real system ("noCode"); the strings for 1 (code enabled) and 2
+        // (expired) are unknown, so those are not reported.
+        if r.payload[1] == 0 {
+            ac.insert("activationCodeStatus".into(), json!("noCode"));
+        }
     }
     // MyFan: the box's own automatic fan ("autoAA").
     if st.my_fan_offered() {
@@ -852,7 +858,7 @@ pub fn ack(request: &str, result: &Result<(), String>) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::bridge::{Bridge, TxMode};
     use crate::frame::encode;
@@ -1069,6 +1075,7 @@ mod tests {
         let d = sd(&state(), &ApiInfo::default()).unwrap();
         let i = &d["aircons"]["ac1"]["info"];
         assert!(i.get("unitType").is_none());
+        assert!(i.get("activationCodeStatus").is_none());
         assert_eq!(i["aaAutoFanModeEnabled"], true);
         assert_eq!(i["myFanSpeedIsRunning"], false);
         // Register 02 byte 0, fan autoAA.
@@ -1080,6 +1087,17 @@ mod tests {
         let d = sd(&st, &ApiInfo::default()).unwrap();
         let i = &d["aircons"]["ac1"]["info"];
         assert_eq!(i["unitType"], 25);
+        assert_eq!(i["activationCodeStatus"], "noCode");
+        {
+            // Activation code set (1): its string is unknown, so not reported.
+            let mut st = st.clone();
+            let r = Record::parse("0703abcde0219010000000000").unwrap();
+            st.registers.insert(crate::session::key_of(&r), r);
+            let d = sd(&st, &ApiInfo::default()).unwrap();
+            assert!(d["aircons"]["ac1"]["info"]
+                .get("activationCodeStatus")
+                .is_none());
+        }
         assert_eq!(i["fan"], "autoAA");
         assert_eq!(i["myFanSpeedIsRunning"], true);
         // MyFan not offered: not reported, and refused.

@@ -149,6 +149,18 @@ impl Offered {
     }
 }
 
+/// Local wall-clock time (the Pi's clock and time zone), known only while
+/// the clock is NTP-synchronised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Local {
+    /// Minutes after midnight.
+    pub minute: u16,
+    /// 0 = Sunday … 6 = Saturday.
+    pub weekday: u8,
+    /// Days since 1970-01-01 in local time (tells one day from the next).
+    pub day: u32,
+}
+
 /// Which features are currently in control.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Running {

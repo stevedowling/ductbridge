@@ -13,7 +13,9 @@ Ethernet, USB-RS485 adapter (FTDI or CH340).
 `--simulate` runs ductbridge against a simulated control box (four zones,
 two with temperature sensors) instead of the serial port. Use it to try
 the phone app and Home Assistant before install day. It never touches the
-bus, so the adapter doesn't need to be plugged in.
+bus, so the adapter doesn't need to be plugged in. `--simulate-legacy` does
+the same with a simulated older box that only speaks XML (see "Older control
+boxes" below).
 
 On the Pi (or any 64-bit Linux machine on your network), with the service
 stopped so port 2025 is free:
@@ -193,7 +195,7 @@ the app; on/off timers; climate control (automatic MyZone); MyAuto; quiet
 night mode (22:00–06:00 by the Pi's clock: check `timedatectl` shows NTP on
 and the right time zone). The Pi has no battery-backed clock, so quiet night
 only starts once NTP has synchronised the clock; until then the log says
-"clock not synchronised". Everything else works without internet access. MyFan (the box's automatic fan, "autoAA") is offered until the control box refuses it, then hidden (`myfan = "auto"`; `true` or `false` force it). Scenes can be added, edited and deleted from the app and are kept in the state file, but ductbridge does not run them or their timers yet. Not supported: lights and "things".
+"clock not synchronised". Everything else works without internet access. MyFan (the box's automatic fan, "autoAA") is offered until the control box refuses it, then hidden (`myfan = "auto"`; `true` or `false` force it). Scenes can be added, edited, deleted and run from the app and are kept in the state file. ductbridge runs a scene's timer on its days and turns the unit off at its stop time, by the Pi's clock: like quiet night, only once NTP has synchronised it. Not supported: lights and "things".
 
 Temperature sensors: some models take their zone from DIP switches on the sensor and need no pairing. To replace one, set the new sensor's switches to the same zone as the old one; ductbridge plays no part. Each zone should have exactly one sensor set to it: two sensors on the same zone show as a sensor clash (`tempSensorClash`).
 

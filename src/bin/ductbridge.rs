@@ -31,9 +31,9 @@ fn clock_synced() -> bool {
     }
 }
 
-/// Local time of day in minutes after midnight (the Pi's clock and time
-/// zone), or `None` if the clock is not synchronised.
-fn local_minute() -> Option<u16> {
+/// Local time (the Pi's clock and time zone), or `None` if the clock is not
+/// synchronised.
+fn local_time() -> Option<features::Local> {
     if !clock_synced() {
         return None;
     }
@@ -44,7 +44,12 @@ fn local_minute() -> Option<u16> {
         if libc::localtime_r(&t, &mut tm).is_null() {
             return None;
         }
-        Some((tm.tm_hour * 60 + tm.tm_min) as u16)
+        let day = (t as i64 + tm.tm_gmtoff as i64).div_euclid(86_400);
+        Some(features::Local {
+            minute: (tm.tm_hour * 60 + tm.tm_min) as u16,
+            weekday: tm.tm_wday as u8,
+            day: day.max(0) as u32,
+        })
     }
 }
 
@@ -70,6 +75,8 @@ fn controller(handle: Handle, state_file: Option<PathBuf>) {
     loop {
         std::thread::sleep(Duration::from_secs(1));
         let now = Instant::now();
+        let local = local_time();
+        handle.set_local(local);
         let secs = now.duration_since(last_second).as_secs() as u32;
         if secs > 0 {
             last_second += Duration::from_secs(secs as u64);
@@ -88,7 +95,7 @@ fn controller(handle: Handle, state_file: Option<PathBuf>) {
         let (version, _) = handle.app();
         if version != evaluated || now.duration_since(last_eval) >= EVALUATE_EVERY {
             last_eval = now;
-            let minute = local_minute();
+            let minute = local.map(|l| l.minute);
             let quiet = handle.app().1.quiet_night_enabled;
             if minute.is_none() && quiet && !clock_warned {
                 log_warn!(
@@ -102,6 +109,10 @@ fn controller(handle: Handle, state_file: Option<PathBuf>) {
             report(
                 "features",
                 handle.submit(now, |st| Ok(features::evaluate(st, now, minute))),
+            );
+            report(
+                "scenes",
+                handle.submit(now, |st| Ok(ductbridge::scenes::tick(st, now))),
             );
             evaluated = handle.app().0;
         }
@@ -242,8 +253,13 @@ fn main() -> ExitCode {
     log::init(cfg.log_level);
     if cfg.simulate {
         log_info!(
-            "ductbridge {} starting: simulated control box, mode Active",
-            env!("CARGO_PKG_VERSION")
+            "ductbridge {} starting: simulated {}control box, mode Active",
+            env!("CARGO_PKG_VERSION"),
+            if cfg.simulate_legacy {
+                "legacy XML "
+            } else {
+                ""
+            }
         );
     } else {
         log_info!(
@@ -305,7 +321,11 @@ fn main() -> ExitCode {
         std::thread::spawn(move || http::serve(listener, handle, info));
     }
     if cfg.simulate {
-        let mut link = ductbridge::sim::SimLink::new();
+        let mut link = if cfg.simulate_legacy {
+            ductbridge::sim::SimLink::new_legacy()
+        } else {
+            ductbridge::sim::SimLink::new()
+        };
         match run(&mut link, &mut bridge) {
             Ok(()) => log_error!("simulated control box stopped"),
             Err(e) => log_error!("simulated control box: {e}"),

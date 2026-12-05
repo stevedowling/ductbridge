@@ -133,9 +133,18 @@ pub fn parse(xml: &str, unit: (u8, u32), mirror: &HashMap<RegKey, Record>) -> Ve
             set(&mut s[6], num(xml, "systemID"));
             out.push(record(unit, 0x05, s));
             // 02 unit type (byte 0), as the register transport reports it.
-            if let Some(t) = num(xml, "zoneStationHasUnitControl") {
+            // 02 unit type (byte 0) and activation status (byte 1), as the
+            // register transport reports them (aa_interop register 02).
+            let ut = num(xml, "zoneStationHasUnitControl");
+            let act = num(xml, "activationCodeStatus");
+            if ut.is_some() || act.is_some() {
                 let mut u = prev(mirror, unit, 0x02, 0);
-                u[0] = t;
+                if let Some(t) = ut {
+                    u[0] = t;
+                }
+                if let Some(a) = act {
+                    u[1] = a;
+                }
                 out.push(record(unit, 0x02, u));
             }
             // 01 zone info.
@@ -907,7 +916,7 @@ pub(crate) mod tests {
     fn unit_type_comes_from_the_system_reply() {
         let recs = parse(SYSTEM, UNIT, &HashMap::new());
         let u = recs.iter().find(|r| r.register == 0x02).unwrap();
-        assert_eq!(u.payload[0], 25);
+        assert_eq!((u.payload[0], u.payload[1]), (25, 0));
     }
 
     #[test]
