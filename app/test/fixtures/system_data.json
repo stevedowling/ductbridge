@@ -1,0 +1,207 @@
+{
+    "aircons": {
+        "ac1": {
+            "info": {
+                "aaAutoFanModeEnabled": false,
+                "airconErrorCode": "",
+                "cbFWRevMajor": 2,
+                "cbFWRevMinor": 3,
+                "cbType": 3,
+                "climateControlModeEnabled": false,
+                "climateControlModeIsRunning": false,
+                "constant1": 1,
+                "constant2": 0,
+                "constant3": 0,
+                "countDownToOff": 0,
+                "countDownToOn": 0,
+                "fan": "medium",
+                "filterCleanStatus": 0,
+                "freshAirStatus": "off",
+                "mode": "cool",
+                "myAutoCoolTargetTemp": 24.0,
+                "myAutoHeatTargetTemp": 20.0,
+                "myAutoModeCurrentSetMode": "cool",
+                "myAutoModeEnabled": false,
+                "myAutoModeIsRunning": false,
+                "myFanSpeedIsRunning": false,
+                "myZone": 0,
+                "name": "Aircon",
+                "noOfConstants": 1,
+                "noOfZones": 4,
+                "quietNightModeEnabled": false,
+                "quietNightModeIsRunning": false,
+                "rfFWRevMajor": 0,
+                "rfSysID": 0,
+                "setTemp": 24.0,
+                "state": "off",
+                "uid": "abcde"
+            },
+            "zones": {
+                "z01": {
+                    "error": 0,
+                    "followers": [],
+                    "following": 0,
+                    "maxDamper": 100,
+                    "measuredTemp": 25.4,
+                    "minDamper": 0,
+                    "motion": 0,
+                    "motionConfig": 0,
+                    "name": "Zone 1",
+                    "number": 1,
+                    "rssi": 0,
+                    "setTemp": 23.0,
+                    "state": "open",
+                    "tempSensorClash": false,
+                    "type": 1,
+                    "value": 100
+                },
+                "z02": {
+                    "error": 0,
+                    "followers": [],
+                    "following": 0,
+                    "maxDamper": 100,
+                    "measuredTemp": 27.1,
+                    "minDamper": 0,
+                    "motion": 0,
+                    "motionConfig": 0,
+                    "name": "Zone 2",
+                    "number": 2,
+                    "rssi": 0,
+                    "setTemp": 22.0,
+                    "state": "open",
+                    "tempSensorClash": false,
+                    "type": 1,
+                    "value": 100
+                },
+                "z03": {
+                    "error": 0,
+                    "followers": [],
+                    "following": 0,
+                    "maxDamper": 100,
+                    "measuredTemp": 0.0,
+                    "minDamper": 0,
+                    "motion": 0,
+                    "motionConfig": 0,
+                    "name": "Zone 3",
+                    "number": 3,
+                    "rssi": 0,
+                    "setTemp": 24.0,
+                    "state": "open",
+                    "tempSensorClash": false,
+                    "type": 0,
+                    "value": 60
+                },
+                "z04": {
+                    "error": 0,
+                    "followers": [],
+                    "following": 0,
+                    "maxDamper": 100,
+                    "measuredTemp": 0.0,
+                    "minDamper": 0,
+                    "motion": 0,
+                    "motionConfig": 0,
+                    "name": "Zone 4",
+                    "number": 4,
+                    "rssi": 0,
+                    "setTemp": 24.0,
+                    "state": "close",
+                    "tempSensorClash": false,
+                    "type": 0,
+                    "value": 0
+                }
+            }
+        }
+    },
+    "myAddOns": {
+        "hueBridges": {},
+        "hueBridgesOrder": []
+    },
+    "myGarageRFControllers": {
+        "garageControllers": {},
+        "garageControllersOrder": []
+    },
+    "myLights": {
+        "groups": {},
+        "groupsOrder": [],
+        "lights": {},
+        "system": {}
+    },
+    "myMonitors": {
+        "monitors": {},
+        "monitorsOrder": []
+    },
+    "myScenes": {
+        "scenes": {
+            "s1": {
+                "aircons": {},
+                "id": "s1",
+                "lights": {},
+                "monitors": {},
+                "name": "MyWelcome",
+                "summary": ""
+            },
+            "s2": {
+                "aircons": {},
+                "id": "s2",
+                "lights": {},
+                "monitors": {},
+                "name": "MyGoodbye",
+                "summary": ""
+            },
+            "s3": {
+                "aircons": {},
+                "id": "s3",
+                "lights": {},
+                "monitors": {},
+                "name": "MyEco",
+                "summary": ""
+            },
+            "s4": {
+                "aircons": {},
+                "id": "s4",
+                "lights": {},
+                "monitors": {},
+                "name": "MySunset",
+                "summary": ""
+            }
+        },
+        "scenesOrder": []
+    },
+    "mySensors": {
+        "sensors": {},
+        "sensorsOrder": []
+    },
+    "myThings": {
+        "groups": {},
+        "groupsOrder": [],
+        "system": {},
+        "things": {}
+    },
+    "myView": {
+        "cameras": [],
+        "locks": []
+    },
+    "snapshots": {},
+    "system": {
+        "aaServiceRev": "14.118",
+        "drawLightsTab": false,
+        "drawThingsTab": false,
+        "hasAircons": true,
+        "hasLights": false,
+        "hasLocks": false,
+        "hasSensors": false,
+        "hasThings": false,
+        "hasThingsBOG": false,
+        "hasThingsLight": false,
+        "mid": "ductbridge",
+        "myAppRev": "15.1548",
+        "name": "ductbridge",
+        "needsUpdate": false,
+        "noOfAircons": 1,
+        "noOfSnapshots": 0,
+        "rid": "ductbridge",
+        "showMeasuredTemp": true,
+        "splitTypeSystem": false,
+        "sysType": "MyAir5"
+    }
+}

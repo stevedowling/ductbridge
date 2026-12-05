@@ -1,0 +1,265 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../api/client.dart';
+import '../model/system.dart';
+import 'pending.dart';
+
+/// How the connection to ductbridge is doing.
+enum LinkState {
+  /// No reply yet since starting.
+  connecting,
+
+  /// The last poll succeeded.
+  ok,
+
+  /// ductbridge answered 503: discovering the system or unit offline.
+  notReady,
+
+  /// The last poll failed.
+  unreachable,
+}
+
+/// Polls ductbridge and sends the user's changes.
+///
+/// [data] is what ductbridge last reported with the user's pending changes
+/// laid over it (see [PendingChanges]). Changes from controls that are
+/// dragged or tapped repeatedly (setpoints, damper percent) are debounced
+/// and sent as one request; requests go out one at a time, in order.
+class AirconController extends ChangeNotifier {
+  AirconController(
+    this.client, {
+    this.pollInterval = const Duration(seconds: 4),
+    this.debounce = const Duration(milliseconds: 700),
+    DateTime Function()? clock,
+  }) : _now = clock ?? DateTime.now;
+
+  final DuctbridgeClient client;
+  final Duration pollInterval;
+  final Duration debounce;
+  final DateTime Function() _now;
+
+  final PendingChanges _pending = PendingChanges();
+  final Map<String, Object> _outbox = {};
+  final StreamController<String> _messages = StreamController.broadcast();
+
+  SystemData? _server;
+  SystemData? _view;
+  LinkState _link = LinkState.connecting;
+  String? _linkMessage;
+  DateTime? _lastOk;
+  Timer? _pollTimer;
+  Timer? _debounceTimer;
+  Future<void> _sending = Future.value();
+  bool _polling = false;
+  bool _disposed = false;
+
+  /// What to show: the last report with pending changes applied.
+  SystemData? get data => _view;
+  LinkState get link => _link;
+
+  /// Why the link is not [LinkState.ok], in words.
+  String? get linkMessage => _linkMessage;
+  DateTime? get lastOk => _lastOk;
+
+  /// Whether controls can be used: there is data and ductbridge is up.
+  bool get canControl => _view != null && _link == LinkState.ok;
+
+  /// One-off messages for the user (refusals, failures).
+  Stream<String> get messages => _messages.stream;
+
+  /// Starts polling (now, then every [pollInterval]).
+  void start() {
+    if (_pollTimer != null || _disposed) return;
+    unawaited(refresh());
+    _pollTimer = Timer.periodic(pollInterval, (_) => unawaited(refresh()));
+  }
+
+  /// Stops polling, e.g. while the app is in the background.
+  void pause() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
+
+  Future<void> refresh() async {
+    if (_polling || _disposed) return;
+    _polling = true;
+    try {
+      final d = await client.fetchSystem();
+      if (_disposed) return;
+      _server = d;
+      _link = LinkState.ok;
+      _linkMessage = null;
+      _lastOk = _now();
+      final ac1 =
+          (d.raw['aircons'] as Map<String, Object?>)['ac1']
+              as Map<String, Object?>;
+      final expired = _pending.reconcile(ac1, _now());
+      if (expired.isNotEmpty) {
+        _say('The aircon has not confirmed the change yet');
+      }
+      _rebuild();
+    } on NotReadyException catch (e) {
+      _setLink(LinkState.notReady, e.message);
+    } on ApiException catch (e) {
+      _setLink(LinkState.unreachable, e.message);
+    } finally {
+      _polling = false;
+    }
+  }
+
+  // Commands. Each is a no-op without data.
+
+  void setPower(bool on) => _change({'info.state': on ? 'on' : 'off'});
+
+  void setMode(Mode m) => _change({'info.mode': m.wire});
+
+  void setFan(Fan f) => _change({'info.fan': f.wire});
+
+  void setSetTemp(double t) =>
+      _change({'info.setTemp': clampTemp(t)}, debounced: true);
+
+  void setMyZone(int zone) => _change({'info.myZone': zone});
+
+  void setFreshAir(bool on) =>
+      _change({'info.freshAirStatus': on ? 'on' : 'off'});
+
+  void setZoneOpen(Zone z, bool open) =>
+      _change({'zones.${z.key}.state': open ? 'open' : 'close'});
+
+  void setZonePercent(Zone z, int percent) => _change({
+    'zones.${z.key}.value': (percent ~/ 5 * 5).clamp(5, 100),
+  }, debounced: true);
+
+  void setZoneTemp(Zone z, double t) =>
+      _change({'zones.${z.key}.setTemp': clampTemp(t)}, debounced: true);
+
+  void renameZone(Zone z, String name) =>
+      _change({'zones.${z.key}.name': name.trim()});
+
+  void renameAircon(String name) => _change({'info.name': name.trim()});
+
+  /// Minutes until the unit turns on (or off); 0 cancels.
+  void setTimer({required bool turnOn, required int minutes}) => _change({
+    turnOn ? 'info.countDownToOn' : 'info.countDownToOff': minutes.clamp(
+      0,
+      720,
+    ),
+  });
+
+  void setClimateControl(bool on) =>
+      _change({'info.climateControlModeEnabled': on});
+
+  void setQuietNight(bool on) => _change({'info.quietNightModeEnabled': on});
+
+  void setSmartFanEnabled(bool on) =>
+      _change({'info.aaAutoFanModeEnabled': on});
+
+  void setMyAutoTargets({required double cool, required double heat}) =>
+      _change({
+        'info.myAutoCoolTargetTemp': cool,
+        'info.myAutoHeatTargetTemp': heat,
+      }, debounced: true);
+
+  /// Filter reset. Not shown optimistically: ductbridge reports the flag
+  /// cleared once the control box has.
+  Future<void> resetFilter() => _sendNow(() async {
+    await client.setAircon({
+      'info': {'filterCleanStatus': 0},
+    });
+    _say('Filter reset sent');
+  });
+
+  Future<void> runScene(Scene s) => _sendNow(() async {
+    await client.runScene(s.id);
+    _say(s.isUndo ? 'Undone' : '${s.name} started');
+  });
+
+  static double clampTemp(double t) =>
+      ((t * 2).round() / 2).clamp(minSetTemp, maxSetTemp);
+
+  // Internals.
+
+  void _change(Map<String, Object> fields, {bool debounced = false}) {
+    if (_server == null) return;
+    final now = _now();
+    fields.forEach((p, v) => _pending.put(p, v, now));
+    _outbox.addAll(fields);
+    _rebuild();
+    _debounceTimer?.cancel();
+    if (debounced) {
+      _debounceTimer = Timer(debounce, _flush);
+    } else {
+      _flush();
+    }
+  }
+
+  void _flush() {
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    if (_outbox.isEmpty) return;
+    final fields = Map<String, Object>.of(_outbox);
+    _outbox.clear();
+    unawaited(
+      _sendNow(
+        () => client.setAircon(nest(fields)),
+        onError: () {
+          _pending.removeAll(fields.keys);
+          _rebuild();
+        },
+      ),
+    );
+  }
+
+  /// Sends after any earlier request, then polls soon to pick up the
+  /// result.
+  Future<void> _sendNow(Future<void> Function() send, {VoidCallback? onError}) {
+    final next = _sending.then((_) async {
+      if (_disposed) return;
+      try {
+        await send();
+        Timer(const Duration(milliseconds: 1200), () => unawaited(refresh()));
+      } on RefusedException catch (e) {
+        onError?.call();
+        _say('Not changed: ${e.message}');
+      } on ApiException catch (e) {
+        onError?.call();
+        _say('Not changed: ${e.message}');
+      }
+    });
+    _sending = next;
+    return next;
+  }
+
+  void _setLink(LinkState s, String message) {
+    if (_disposed) return;
+    _link = s;
+    _linkMessage = message;
+    _notify();
+  }
+
+  void _rebuild() {
+    final s = _server;
+    _view = s?.withAirconPatch(_pending.patch());
+    _notify();
+  }
+
+  void _say(String m) {
+    if (!_disposed) _messages.add(m);
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    pause();
+    _debounceTimer?.cancel();
+    unawaited(_messages.close());
+    client.close();
+    super.dispose();
+  }
+}
