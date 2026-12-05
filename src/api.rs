@@ -551,6 +551,9 @@ pub fn set_aircon(query: &str, st: &BusState, now: Instant) -> Result<Plan, Stri
         for (part, val) in as_object(body, ac)? {
             match part.as_str() {
                 "info" => {
+                    if let Some(w) = filter_write(&v, as_object(val, "info")?, &mut plan.log)? {
+                        plan.writes.push(w);
+                    }
                     let w = info_write(
                         &v,
                         as_object(val, "info")?,
@@ -657,6 +660,35 @@ const FEATURE_FIELDS: [&str; 6] = [
 // change the setpoint resends the box's own current value as it is (zones
 // without a sensor may report 0), since refusing it would block e.g. a mode
 // change.
+
+/// Filter reset (`info.filterCleanStatus: 0`): register 01 written back
+/// with the box's own zone configuration and the filter flag cleared
+/// ([`crate::registers::filter_reset`]); on a legacy box the transport sends
+/// `setSystemData?filterCleanWarning=0` instead. Both untested: logged as
+/// unverified, and the outcome is logged when the box next reports 01.
+fn filter_write(
+    v: &View,
+    fields: &Map<String, Value>,
+    log: &mut Vec<String>,
+) -> Result<Option<Record>, String> {
+    let Some(val) = fields.get("filterCleanStatus") else {
+        return Ok(None);
+    };
+    if as_minutes(val, "filterCleanStatus").ok() != Some(0) {
+        return Err("filterCleanStatus can only be set to 0 (reset)".into());
+    }
+    let current = v.reg(ZoneInfo::REG, 0).ok_or(
+        "filter reset refused: the control box has not reported its zone configuration (register 01)",
+    )?;
+    let w = crate::registers::filter_reset(current)
+        .map_err(|e| format!("filter reset refused: {e}"))?;
+    log.push(if v.st.legacy {
+        "filter reset requested: sending setSystemData?filterCleanWarning=0 (unverified)".into()
+    } else {
+        format!("filter reset requested: register 01 write {w} (unverified)")
+    });
+    Ok(Some(w))
+}
 
 fn info_write(
     v: &View,
@@ -786,7 +818,7 @@ fn info_write(
                 if as_minutes(val, k).ok() != Some(0) {
                     return Err("filterCleanStatus can only be set to 0 (reset)".into());
                 }
-                log.push("filter reset requested; not yet supported on the bus".into());
+                // The write itself is built in `set_aircon` (`filter_write`).
                 continue;
             }
             other => return Err(format!("unsupported field info.{other}")),
@@ -1634,18 +1666,52 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn filter_reset_is_accepted_as_a_no_op() {
+    fn filter_reset_writes_register_01_back_with_the_filter_cleared() {
         for v in ["0", "\"0\""] {
             let p = plan(
                 &format!(r#"{{"ac1":{{"info":{{"filterCleanStatus":{v}}}}}}}"#),
                 &state(),
             );
-            assert!(p.writes.is_empty() && p.app.is_none());
+            // Zone count and constant zones echoed from the box's 01.
+            assert_eq!(p.writes.len(), 1);
+            assert_eq!(p.writes[0].to_string(), "0701abcde0111020101000000");
+            assert!(p.app.is_none());
             assert_eq!(
                 p.log,
-                ["filter reset requested; not yet supported on the bus"]
+                ["filter reset requested: register 01 write 0701abcde0111020101000000 (unverified)"]
             );
         }
+        // Legacy box: the transport turns it into a command.
+        let mut st = state();
+        st.legacy = true;
+        let p = plan(r#"{"ac1":{"info":{"filterCleanStatus":0}}}"#, &st);
+        assert_eq!(p.writes[0].payload[6], 0);
+        assert!(p.log[0].contains("setSystemData?filterCleanWarning=0 (unverified)"));
+        // Along with other fields: one status write and the reset.
+        let p = plan(
+            r#"{"ac1":{"info":{"state":"off","filterCleanStatus":0}}}"#,
+            &st,
+        );
+        assert_eq!(p.writes.len(), 2);
+    }
+
+    #[test]
+    fn filter_reset_needs_the_boxs_register_01() {
+        let mut st = state();
+        let unit = st.unit.unwrap();
+        st.registers.remove(&(unit.0, unit.1, ZoneInfo::REG, 0));
+        // Past the discovery grace, so the API serves without register 01.
+        let long_ago = Instant::now() - DISCOVERY_GRACE - Duration::from_secs(1);
+        st.first_seen.insert(unit, long_ago);
+        assert!(sd(&st, &ApiInfo::default()).is_ok());
+        let e = sa(&q(r#"{"ac1":{"info":{"filterCleanStatus":0}}}"#), &st).unwrap_err();
+        assert!(e.contains("register 01"), "{e}");
+        // Nothing else from the same request is applied either.
+        assert!(sa(
+            &q(r#"{"ac1":{"info":{"state":"off","filterCleanStatus":0}}}"#),
+            &st
+        )
+        .is_err());
     }
 
     #[test]

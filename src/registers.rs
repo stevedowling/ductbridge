@@ -302,6 +302,26 @@ impl ZoneInfo {
     }
 }
 
+/// Header byte of a register 01 write from the tablet (aa_interop
+/// `04-registers.md`: `0x11` tablet → box, `0x20` box → tablet).
+pub const ZONE_INFO_WRITE_HEADER: u8 = 0x11;
+
+/// Filter reset: register 01 written back with the box's own zone
+/// configuration (bytes 1–5 echoed from `current`, its latest register 01)
+/// and byte 6 = 0 ("filter cleaned"). Same unit type and id as `current`.
+/// Untested on hardware.
+pub fn filter_reset(current: &Record) -> Result<Record, String> {
+    ZoneInfo::decode(current).map_err(|e| format!("register 01 from the box is invalid: {e:?}"))?;
+    let p = current.payload;
+    Ok(Record {
+        unit_type: current.unit_type,
+        dest: DEST_CB,
+        uid: current.uid,
+        register: ZoneInfo::REG,
+        payload: [ZONE_INFO_WRITE_HEADER, p[1], p[2], p[3], p[4], p[5], 0],
+    })
+}
+
 /// Register 06 from the box: firmware announcement (JZ17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Firmware {
@@ -419,6 +439,25 @@ pub fn sensor_attach(unit_type: u8, uid: u32, sensor: u32, zone: u8) -> Record {
 mod tests {
     use super::*;
     use crate::record::UNIT_AIRCON;
+
+    #[test]
+    fn filter_reset_echoes_the_zone_configuration() {
+        // 4 zones, 2 constant zones (3 and 4), filter clean wanted.
+        let wired = Record::parse("0703abcde0120040203040001").unwrap();
+        assert_eq!(
+            filter_reset(&wired).unwrap().to_string(),
+            "0701abcde0111040203040000"
+        );
+        // RF/split unit: unit type 08 echoed.
+        let rf = Record::parse("0803abcde0120030100000001").unwrap();
+        assert_eq!(
+            filter_reset(&rf).unwrap().to_string(),
+            "0801abcde0111030100000000"
+        );
+        // Not register 01, or a zone count the box cannot have: refused.
+        assert!(filter_reset(&Record::parse("0703abcde0501010330000100").unwrap()).is_err());
+        assert!(filter_reset(&Record::parse("0703abcde01200b0000000001").unwrap()).is_err());
+    }
 
     #[test]
     fn sensor_pairing_matches_the_spec_example() {

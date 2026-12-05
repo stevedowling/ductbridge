@@ -64,6 +64,8 @@ pub struct SimBox {
     next_drift: Instant,
     next_heartbeat: Instant,
     next_pair: Instant,
+    /// Filter clean warning (register 01 byte 6 / `filterCleanWarning`).
+    filter: u8,
     /// Registers changed since last reported.
     dirty: BTreeSet<Key>,
     /// Speak the legacy XML channel instead of CAN2 registers.
@@ -105,6 +107,7 @@ impl SimBox {
             next_drift: now + DRIFT_EVERY,
             next_heartbeat: now + HEARTBEAT,
             next_pair: now + PAIR_EVERY,
+            filter: 0,
             dirty: BTreeSet::new(),
             legacy: false,
         };
@@ -153,7 +156,7 @@ impl SimBox {
                  <centralActualTemp>0.0</centralActualTemp>\
                  <centralDesiredTemp>{:.1}</centralDesiredTemp><airConErrorCode></airConErrorCode>\
                  <activationCodeStatus>0</activationCodeStatus><numberOfZones>{n}</numberOfZones>\
-                 <filterCleanWarning>0</filterCleanWarning></unitcontrol><zs103TechSettings>\
+                 <filterCleanWarning>{}</filterCleanWarning></unitcontrol><zs103TechSettings>\
                  <numberofConstantZones>1</numberofConstantZones><zsConstantZone1>1</zsConstantZone1>\
                  <zsConstantZone2>0</zsConstantZone2><zsConstantZone3>0</zsConstantZone3>\
                  <systemID>{}</systemID><FAstatus>{}</FAstatus></zs103TechSettings></system>",
@@ -162,6 +165,7 @@ impl SimBox {
                 s[1],
                 s[4],
                 s[3] as f32 / 2.0,
+                self.filter,
                 s[6],
                 s[5],
             ),
@@ -229,6 +233,7 @@ impl SimBox {
                             self.status[4] = b
                         }
                         ("FAstatus", Some(b @ 1..=2)) => self.status[5] = b,
+                        ("filterCleanWarning", Some(0)) => self.filter = 0,
                         _ => ok = false,
                     }
                 }
@@ -287,7 +292,7 @@ impl SimBox {
     fn record_for(&self, (register, zone): Key) -> Record {
         let n = self.zones.len() as u8;
         match register {
-            0x01 => self.rec(0x01, [0x20, n, 1, 1, 0, 0, 0]),
+            0x01 => self.rec(0x01, [0x20, n, 1, 1, 0, 0, self.filter]),
             0x03 => self.rec(0x03, self.zones[zone as usize - 1]),
             0x04 => self.rec(0x04, [zone, 0, 100, 0, 0, 0, 0]),
             0x05 => self.rec(0x05, self.status),
@@ -375,6 +380,14 @@ impl SimBox {
                         out.push(self.record_for((0x03, n)));
                         self.dirty.remove(&(0x03, n));
                     }
+                }
+                // Filter reset: zone configuration echoed, filter flag 0.
+                0x01 if w.uid == SIM_UNIT.1 => {
+                    let n = self.zones.len() as u8;
+                    if w.payload == [0x11, n, 1, 1, 0, 0, 0] {
+                        self.filter = 0;
+                    }
+                    out.push(self.record_for((0x01, 0)));
                 }
                 // Attach the waiting sensor to a zone: it now reports there.
                 0x12 if w.uid == SIM_UNIT.1 => {
@@ -689,6 +702,36 @@ mod tests {
         drive(&mut b, &mut sim, &mut t, 5);
         assert!(h.pairing_start(3, t).unwrap_err().contains("XML"));
         assert_eq!(h.pairing_status(t)["available"], false);
+    }
+
+    fn filter_reset_clears_the_warning(mut sim: SimBox) {
+        let mut t = Instant::now();
+        let (mut b, h) = Bridge::new(TxMode::Active, t);
+        sim.filter = 1;
+        drive(&mut b, &mut sim, &mut t, 10);
+        let d = api::system_data(&h.snapshot(), &ApiInfo::default(), t).unwrap();
+        assert_eq!(d["aircons"]["ac1"]["info"]["filterCleanStatus"], 1);
+        let now = t;
+        h.submit(now, |st| {
+            api::set_aircon(r#"json={"ac1":{"info":{"filterCleanStatus":0}}}"#, st, now)
+        })
+        .unwrap();
+        drive(&mut b, &mut sim, &mut t, 5);
+        assert_eq!(sim.filter, 0);
+        let st = h.snapshot();
+        let d = api::system_data(&st, &ApiInfo::default(), t).unwrap();
+        assert_eq!(d["aircons"]["ac1"]["info"]["filterCleanStatus"], 0);
+        assert!(st.pending.is_empty(), "confirmed and reflected");
+    }
+
+    #[test]
+    fn filter_reset_on_a_register_box() {
+        filter_reset_clears_the_warning(SimBox::new(Instant::now()));
+    }
+
+    #[test]
+    fn filter_reset_on_a_legacy_box() {
+        filter_reset_clears_the_warning(SimBox::new_legacy(Instant::now()));
     }
 
     #[test]

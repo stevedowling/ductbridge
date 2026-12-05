@@ -250,8 +250,12 @@ tablet where you can:
 - Quiet night starts when the unit is on and cooling inside the window.
 - Quiet night end restores the settings and leaves the unit on/off as it is
   (the original may turn the unit off).
-- Filter reset: capture what the original tablet sends when you reset the
-  filter, so it can be implemented (currently accepted and ignored).
+- Filter reset (untested): when the app shows the filter warning, reset it
+  from the app, then check the log: `filter reset: the control box now
+  reports the filter warning cleared` means it works; `still reports`
+  means it does not (capture the original tablet resetting it instead).
+  Register boxes get a register 01 write, older XML boxes
+  `setSystemData?filterCleanWarning=0`.
 - Sensor pairing, if your sensors are paired from the tablet rather than set
   by DIP switches: capture the original tablet pairing a sensor, so pairing
   can be added to ductbridge.

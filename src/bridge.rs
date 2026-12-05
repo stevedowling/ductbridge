@@ -174,6 +174,8 @@ pub struct Pending {
 fn reflects(write: &Record, read: &Record) -> bool {
     match write.register {
         SystemStatus::REG => write.payload[..6] == read.payload[..6],
+        // Filter reset: the filter flag.
+        ZoneInfo::REG => write.payload[6] == read.payload[6],
         ZoneState::REG => {
             write.payload[1] == read.payload[1] && write.payload[3] == read.payload[3]
         }
@@ -257,6 +259,18 @@ impl BusState {
             }
         }
         let key = key_of(&r);
+        // A confirmed filter reset: log what the box reports next (the
+        // reset is untested on hardware), then stop waiting either way.
+        if r.register == ZoneInfo::REG && self.pending.get(&key).is_some_and(|p| p.confirmed) {
+            if r.payload[6] == 0 {
+                log_info!("filter reset: the control box now reports the filter warning cleared");
+            } else {
+                log_warn!(
+                    "filter reset: the control box still reports the filter warning after the reset (unverified command)"
+                );
+            }
+            self.pending.remove(&key);
+        }
         // A report before our write was confirmed may be stale (or the
         // write may still be queued), so only a confirmed write is cleared.
         if self
@@ -914,6 +928,33 @@ mod tests {
         let mut d = Decoder::new();
         d.push(&out.expect("expected a reply"));
         d.next_frame().unwrap().payload
+    }
+
+    #[test]
+    fn a_confirmed_filter_reset_stops_waiting_at_the_next_register_01() {
+        let t = Instant::now();
+        let mut st = BusState::new(TxMode::Active);
+        let warn = Record::parse("0703abcde0120020101000001").unwrap();
+        let write = crate::registers::filter_reset(&warn).unwrap();
+        let key = key_of(&write);
+        let pending = |confirmed| Pending {
+            record: write,
+            seq: 1,
+            accepted: t,
+            confirmed,
+        };
+        // Not confirmed yet: a report may predate the write, keep waiting.
+        st.pending.insert(key, pending(false));
+        assert!(st.observe(warn, t));
+        assert!(st.pending.contains_key(&key));
+        // Confirmed, but the box still reports the warning: logged, done.
+        st.pending.insert(key, pending(true));
+        assert!(st.observe(warn, t));
+        assert!(!st.pending.contains_key(&key));
+        // Confirmed and cleared.
+        st.pending.insert(key, pending(true));
+        assert!(st.observe(Record::parse("0703abcde0120020101000000").unwrap(), t));
+        assert!(!st.pending.contains_key(&key));
     }
 
     #[test]

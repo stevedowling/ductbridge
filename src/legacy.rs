@@ -15,7 +15,8 @@
 //! a refused request. `airconOnOff`, `mode` and `zoneSetting` are
 //! in the spec; `fanSpeed`, `centralDesiredTemp`, `unitControlTempsSetting`,
 //! `desiredTemp` and `userPercentSetting` were observed working on a real
-//! box. `FAstatus` is still unverified and logged as such when sent.
+//! box. `FAstatus` and `filterCleanWarning=0` (filter reset) are still
+//! unverified and logged as such when sent.
 //!
 //! Pure: no I/O.
 
@@ -264,7 +265,7 @@ impl Command {
 
     /// Listed in aa_interop `05-commands.md`, or observed working on a real
     /// box (firmware 6.2: the box applied it and reported the new value).
-    /// Only `FAstatus` (fresh air) is still unverified.
+    /// `FAstatus` (fresh air) and `filterCleanWarning` are still unverified.
     pub fn verified(&self) -> bool {
         [
             // aa_interop spec
@@ -379,6 +380,19 @@ pub fn commands_for(w: &Record, current: Option<&Record>) -> Result<Vec<Command>
             if changed(3, p[3]) && p[3] > 0 {
                 out.push(zone("desiredTemp", fmt_temp(p[3])));
             }
+        }
+        // Filter reset only: the zone configuration bytes are installer
+        // settings and never sent. A real box (firmware 6.2) accepted this
+        // field (`<ack>1`) and refused a made-up one (`<ack>0`); whether it
+        // clears an active warning is unverified.
+        0x01 => {
+            if p[6] != 0 {
+                return Err("only a filter reset (filter flag 0) can be sent".into());
+            }
+            out.push(Command::new(
+                "sys.filterCleanWarning",
+                "setSystemData?filterCleanWarning=0".into(),
+            ));
         }
         r => return Err(format!("register {r:02x} has no legacy command")),
     }
@@ -752,6 +766,24 @@ pub(crate) mod tests {
         let c = commands_for(&status(p), Some(&cur)).unwrap();
         assert_eq!(c[0].payload, "setSystemData?FAstatus=2");
         assert!(!c[0].verified());
+    }
+
+    #[test]
+    fn filter_reset_becomes_filter_clean_warning_0() {
+        let w = Record {
+            unit_type: 0x07,
+            dest: crate::record::DEST_CB,
+            uid: 0xabcde,
+            register: 0x01,
+            payload: [0x11, 4, 1, 1, 0, 0, 0],
+        };
+        let c = commands_for(&w, None).unwrap();
+        assert_eq!(c.len(), 1, "zone configuration bytes are never sent");
+        assert_eq!(c[0].payload, "setSystemData?filterCleanWarning=0");
+        assert!(!c[0].verified(), "logged as unverified");
+        let mut set = w;
+        set.payload[6] = 1;
+        assert!(commands_for(&set, None).is_err());
     }
 
     #[test]
