@@ -204,7 +204,7 @@ PyPI client. Behaviour worth knowing:
 - `setAircon` accepts `{"aircons":{"ac1":…}}` and the Python client's
   `{"ac1":…}`; query parsed leniently (raw or percent-encoded). Writes merge
   over current register values; all-or-nothing; unsupported fields
-  (`aaAutoFanModeEnabled` toggles, lights, things) are rejected with
+  (lights, things) are rejected with
   `{"ack":false,"reason":…}`.
   Reply is always HTTP 200 with `ack`. `filterCleanStatus: 0` is accepted
   and only logged (the bus write is not known yet).
