@@ -50,6 +50,27 @@ pub struct Scenes {
 }
 
 impl Scenes {
+    /// The scene list as reported to apps: built-ins (`s0`–`s4`) left out.
+    /// The official app draws those itself (MyWelcome, MyGoodbye), so
+    /// listing them shows them twice; a real tablet's list never contained
+    /// them either. They stay stored and run by id.
+    pub fn for_apps(&self) -> Scenes {
+        Scenes {
+            scenes: self
+                .scenes
+                .iter()
+                .filter(|(id, _)| built_in_name(id).is_none())
+                .map(|(id, s)| (id.clone(), s.clone()))
+                .collect(),
+            scenes_order: self
+                .scenes_order
+                .iter()
+                .filter(|id| built_in_name(id).is_none())
+                .cloned()
+                .collect(),
+        }
+    }
+
     /// Repair a loaded file: drop invalid ids and non-object scenes, and
     /// make the order list match the scenes. Returns what was repaired.
     pub fn normalize(&mut self) -> Vec<String> {
@@ -784,6 +805,14 @@ mod tests {
         .unwrap();
         assert_eq!(s.app.scenes.scenes["s2"]["name"], "MyGoodbye");
         assert_eq!(s.app.scenes.scenes_order, ["s2"]);
+        // Stored, but not listed to apps (they draw built-ins themselves).
+        let s = set(&s, r#"{"id":"s10001","name":"Mine"}"#).unwrap();
+        let listed = s.app.scenes.for_apps();
+        assert_eq!(listed.scenes_order, ["s10001"]);
+        assert!(!listed.scenes.contains_key("s2"));
+        let d = crate::api::system_data(&s, &crate::api::ApiInfo::default(), t).unwrap();
+        assert!(d["myScenes"]["scenes"].get("s2").is_none());
+        assert_eq!(d["myScenes"]["scenesOrder"], serde_json::json!(["s10001"]));
         // Its own name is accepted; deleting or renaming is refused.
         assert!(set(&s, r#"{"id":"s2","name":"MyGoodbye","startTime":60}"#).is_ok());
         let e = set(&s, r#"{"id":"s2","name":""}"#).unwrap_err();

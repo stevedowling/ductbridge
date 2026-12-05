@@ -286,7 +286,9 @@ control must not depend on the internet).
   MySunset) are never created up front (a real tablet listed only the
   user's; the app always draws MyWelcome/MyGoodbye itself): saving one
   creates it from what the app sends under its own name; running an unstored
-  one is a no-op (info); deleting or renaming one is refused. No MyUndo
+  one is a no-op (info); deleting or renaming one is refused. Built-ins are left out of
+  `getSystemData.myScenes` (`Scenes::for_apps`): the app draws MyWelcome/
+  MyGoodbye itself and showed a stored one twice. No MyUndo
   snapshot is taken before runs. Observed shape: `startTime`/`airconStopTime` minutes after
   midnight, `activeDays` bitmask with bit 0 = Sunday.
   Running (`scenes::run`: `GET /runScene?json="id"`, `runNow: true` in
