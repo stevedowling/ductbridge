@@ -13,7 +13,9 @@ Ethernet, USB-RS485 adapter (FTDI or CH340).
 `--simulate` runs ductbridge against a simulated control box (four zones,
 two with temperature sensors) instead of the serial port. Use it to try
 the phone app and Home Assistant before install day. It never touches the
-bus, so the adapter doesn't need to be plugged in.
+bus, so the adapter doesn't need to be plugged in. `--simulate-legacy` does
+the same with a simulated older box that only speaks XML (see "Older control
+boxes" below).
 
 On the Pi (or any 64-bit Linux machine on your network), with the service
 stopped so port 2025 is free:

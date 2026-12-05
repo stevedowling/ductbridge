@@ -8,6 +8,14 @@
 //! towards their setpoints while the unit runs, so features such as climate
 //! control and MyAuto have something to do.
 //!
+//! [`SimBox::new_legacy`] (`--simulate-legacy`) instead behaves like an older
+//! box that only speaks the legacy XML channel, as observed on a real one
+//! (firmware 6.2, captured with `ductbridge --probe`): XML replies to
+//! `getSystemData` / `getZoneData`, one reply per `setSystemData` /
+//! `setZoneData` command echoing the new state, `<ack>0</ack>` for zones it
+//! does not have and installer-only settings, `<request>Unknown</request>`
+//! for `setCAN`, and a Ping about every 150 ms.
+//!
 //! [`SimBox`] is pure (bytes and time in, bytes out); [`SimLink`] wraps it as
 //! a `Read + Write` link for [`bridge::run`](crate::bridge::run).
 
@@ -21,6 +29,10 @@ use crate::record::{parse_list, Record, DEST_CB};
 /// Placeholder unit (never a real system's id).
 pub const SIM_UNIT: (u8, u32) = (0x07, 0xabcde);
 const PING_EVERY: Duration = Duration::from_secs(1);
+/// Ping interval of the observed legacy box while a tablet answers.
+const LEGACY_PING_EVERY: Duration = Duration::from_millis(150);
+/// Placeholder `<mac>` of the simulated legacy box (unit id abcde).
+const LEGACY_MAC: &str = "0000000abcde";
 /// Delay before the box answers a tablet frame (well inside the slot).
 const REPLY_DELAY: Duration = Duration::from_millis(20);
 /// Temperature drift step interval.
@@ -48,6 +60,8 @@ pub struct SimBox {
     next_heartbeat: Instant,
     /// Registers changed since last reported.
     dirty: BTreeSet<Key>,
+    /// Speak the legacy XML channel instead of CAN2 registers.
+    legacy: bool,
 }
 
 fn temp_bytes(t: f32) -> (u8, u8) {
@@ -85,9 +99,172 @@ impl SimBox {
             next_drift: now + DRIFT_EVERY,
             next_heartbeat: now + HEARTBEAT,
             dirty: BTreeSet::new(),
+            legacy: false,
         };
         b.write_measured();
         b
+    }
+
+    /// The same system, as an older box that only speaks legacy XML.
+    pub fn new_legacy(now: Instant) -> Self {
+        let mut b = SimBox::new(now);
+        b.legacy = true;
+        b.next_ping = now + LEGACY_PING_EVERY;
+        b
+    }
+
+    fn ping_every(&self) -> Duration {
+        if self.legacy {
+            LEGACY_PING_EVERY
+        } else {
+            PING_EVERY
+        }
+    }
+
+    fn xml(&self, request: &str, body: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" ?><iZS10.3><request>{request}</request><mac>{LEGACY_MAC}</mac><authenticated>1</authenticated>{body}</iZS10.3>"#
+        )
+    }
+
+    fn xml_refused(&self, request: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" ?><iZS10.3><request>{request}</request><mac>{LEGACY_MAC}</mac><ack>0</ack><authenticated>1</authenticated></iZS10.3>"#
+        )
+    }
+
+    fn xml_system(&self, request: &str) -> String {
+        let s = self.status;
+        let n = self.zones.len();
+        self.xml(
+            request,
+            &format!(
+                "<system><type>14</type><name>AIRCON</name><CBrev>6.2</CBrev>\
+                 <zoneStationHasUnitControl>25</zoneStationHasUnitControl><unitcontrol>\
+                 <airconOnOff>{}</airconOnOff><fanSpeed>{}</fanSpeed><mode>{}</mode>\
+                 <unitControlTempsSetting>{}</unitControlTempsSetting>\
+                 <centralActualTemp>0.0</centralActualTemp>\
+                 <centralDesiredTemp>{:.1}</centralDesiredTemp><airConErrorCode></airConErrorCode>\
+                 <activationCodeStatus>0</activationCodeStatus><numberOfZones>{n}</numberOfZones>\
+                 <filterCleanWarning>0</filterCleanWarning></unitcontrol><zs103TechSettings>\
+                 <numberofConstantZones>1</numberofConstantZones><zsConstantZone1>1</zsConstantZone1>\
+                 <zsConstantZone2>0</zsConstantZone2><zsConstantZone3>0</zsConstantZone3>\
+                 <systemID>{}</systemID><FAstatus>{}</FAstatus></zs103TechSettings></system>",
+                s[0],
+                s[2],
+                s[1],
+                s[4],
+                s[3] as f32 / 2.0,
+                s[6],
+                s[5],
+            ),
+        )
+    }
+
+    fn xml_zone(&self, request: &str, n: u8) -> String {
+        let z = self.zones[n as usize - 1];
+        let sensor = self.measured[n as usize - 1];
+        self.xml(
+            request,
+            &format!(
+                "<zone{n}><name>ZONE {n}</name><setting>{}</setting>\
+                 <userPercentSetting>{}</userPercentSetting><maxDamper>100</maxDamper>\
+                 <minDamper>0</minDamper><userPercentAvail>1</userPercentAvail>\
+                 <actualTemp>{:.1}</actualTemp><desiredTemp>{:.1}</desiredTemp>\
+                 <RFstrength>{}</RFstrength><hasLowBatt>0</hasLowBatt>\
+                 <hasClimateControl>{}</hasClimateControl><tempSensorClash>0</tempSensorClash>\
+                 <motionCurrentState>0</motionCurrentState></zone{n}>",
+                u8::from(z[1] & 0x80 != 0),
+                z[1] & 0x7f,
+                sensor.unwrap_or(0.0),
+                z[3] as f32 / 2.0,
+                if sensor.is_some() { 50 } else { 0 },
+                u8::from(sensor.is_some()),
+            ),
+        )
+    }
+
+    /// A legacy command from the tablet (ductbridge).
+    fn on_legacy(&mut self, p: &str, now: Instant) {
+        let (cmd, query) = p.split_once('?').unwrap_or((p, ""));
+        let params: Vec<(&str, &str)> = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .collect();
+        let get = |k: &str| params.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+        let reply = match cmd {
+            "getSystemData" => self.xml_system("getSystemData"),
+            "getZoneData" => match get("zone").and_then(|z| z.parse::<u8>().ok()) {
+                Some(n) if (1..=self.zones.len() as u8).contains(&n) => {
+                    self.xml_zone("getZoneData", n)
+                }
+                _ => self.xml_refused("getZoneData"),
+            },
+            "getClock" => self.xml(
+                "getClock",
+                "<dateAndTime><systemDateYear>2026</systemDateYear><systemDateMonth>1</systemDateMonth>\
+                 <systemDateDayOfMonth>1</systemDateDayOfMonth><systemTimeHours24>12</systemTimeHours24>\
+                 <systemTimeMinutes>0</systemTimeMinutes><systemTimeDayOfWeek>4</systemTimeDayOfWeek></dateAndTime>",
+            ),
+            "setSystemData" => {
+                let mut ok = !params.is_empty();
+                for (k, v) in &params {
+                    let n: Option<f32> = v.parse().ok();
+                    let byte = n.map(|n| n as u8);
+                    match (*k, byte) {
+                        ("airconOnOff", Some(b @ 0..=1)) => self.status[0] = b,
+                        ("mode", Some(b @ 1..=5)) => self.status[1] = b,
+                        ("fanSpeed", Some(b @ 1..=5)) => self.status[2] = b,
+                        ("centralDesiredTemp", _) if n.is_some_and(|t| (16.0..=32.0).contains(&t)) => {
+                            self.status[3] = (n.unwrap() * 2.0).round() as u8
+                        }
+                        ("unitControlTempsSetting", Some(b)) if b as usize <= self.zones.len() => {
+                            self.status[4] = b
+                        }
+                        ("FAstatus", Some(b @ 1..=2)) => self.status[5] = b,
+                        _ => ok = false,
+                    }
+                }
+                if ok {
+                    self.xml_system("setSystemData")
+                } else {
+                    self.xml_refused("setSystemData")
+                }
+            }
+            "setZoneData" => {
+                let n = get("zone").and_then(|z| z.parse::<u8>().ok());
+                match n {
+                    Some(n) if (1..=self.zones.len() as u8).contains(&n) => {
+                        let mut ok = params.len() > 1;
+                        for (k, v) in params.iter().filter(|(k, _)| *k != "zone") {
+                            let x: Option<f32> = v.parse().ok();
+                            let z = &mut self.zones[n as usize - 1];
+                            match (*k, x) {
+                                ("zoneSetting", Some(b)) if b == 0.0 || b == 1.0 => {
+                                    z[1] = (z[1] & 0x7f) | if b == 1.0 { 0x80 } else { 0 }
+                                }
+                                ("userPercentSetting", Some(p)) if (0.0..=100.0).contains(&p) => {
+                                    z[1] = (z[1] & 0x80) | p as u8
+                                }
+                                ("desiredTemp", Some(t)) if (16.0..=32.0).contains(&t) => {
+                                    z[3] = (t * 2.0).round() as u8
+                                }
+                                _ => ok = false,
+                            }
+                        }
+                        if ok {
+                            self.xml_zone("setZoneData", n)
+                        } else {
+                            self.xml_refused("setZoneData")
+                        }
+                    }
+                    _ => self.xml_refused("setZoneData"),
+                }
+            }
+            _ if cmd.starts_with("setCAN") => self.xml_refused("Unknown"),
+            _ => return, // ackCAN, echoes: nothing to answer
+        };
+        self.send(&reply, now);
     }
 
     fn rec(&self, register: u8, payload: [u8; 7]) -> Record {
@@ -147,6 +324,10 @@ impl SimBox {
                 continue;
             }
             let p = f.payload.as_str();
+            if self.legacy {
+                self.on_legacy(p, now);
+                continue;
+            }
             if p == "getSystemData" {
                 self.send("CAN2 in use", now);
             } else if let Some(body) = p.strip_prefix("setCAN") {
@@ -237,7 +418,7 @@ impl SimBox {
             return self.out.pop_front().map(|(_, b)| b);
         }
         if now >= self.next_ping {
-            self.next_ping = now + PING_EVERY;
+            self.next_ping = now + self.ping_every();
             return Some(encode("Ping"));
         }
         None
@@ -264,6 +445,14 @@ impl SimLink {
     pub fn new() -> Self {
         SimLink {
             sim: SimBox::new(Instant::now()),
+            unread: VecDeque::new(),
+        }
+    }
+
+    /// A simulated legacy (XML-only) box.
+    pub fn new_legacy() -> Self {
+        SimLink {
+            sim: SimBox::new_legacy(Instant::now()),
             unread: VecDeque::new(),
         }
     }
@@ -358,6 +547,55 @@ mod tests {
         assert_eq!(d["aircons"]["ac1"]["zones"]["z01"]["type"], 1);
         assert_eq!(d["aircons"]["ac1"]["zones"]["z03"]["type"], 0);
         assert_eq!(d["aircons"]["ac1"]["info"]["freshAirStatus"], "off");
+    }
+
+    #[test]
+    fn legacy_box_is_driven_over_xml() {
+        let mut t = Instant::now();
+        let mut sim = SimBox::new_legacy(t);
+        let (mut b, h) = Bridge::new(TxMode::Active, t);
+        drive(&mut b, &mut sim, &mut t, 5);
+        let st = h.snapshot();
+        assert!(st.legacy, "switched to the legacy transport");
+        assert_eq!(st.phase, Some(Phase::Steady));
+        assert_eq!(st.unit, Some(SIM_UNIT));
+        let d = api::system_data(&st, &ApiInfo::default(), t).unwrap();
+        let ac = &d["aircons"]["ac1"];
+        assert_eq!(ac["zones"].as_object().unwrap().len(), 4);
+        assert_eq!(ac["info"]["uid"], "abcde");
+        assert_eq!(ac["info"]["unitType"], 25);
+        assert_eq!(ac["info"]["activationCodeStatus"], "noCode");
+        assert_eq!(ac["info"]["freshAirStatus"], "off");
+        assert_eq!(ac["zones"]["z01"]["type"], 1);
+        assert_eq!(ac["zones"]["z03"]["type"], 0);
+
+        let now = t;
+        h.submit(now, |st| {
+            api::set_aircon(
+                r#"json={"ac1":{"info":{"state":"on","mode":"dry","fan":"autoAA","setTemp":22},"zones":{"z03":{"value":80},"z01":{"setTemp":21}}}}"#,
+                st,
+                now,
+            )
+        })
+        .unwrap();
+        drive(&mut b, &mut sim, &mut t, 5);
+        let st = h.snapshot();
+        let d = api::system_data(&st, &ApiInfo::default(), t).unwrap();
+        let i = &d["aircons"]["ac1"]["info"];
+        assert_eq!(
+            (
+                i["state"].as_str(),
+                i["mode"].as_str(),
+                i["fan"].as_str(),
+                i["setTemp"].as_f64()
+            ),
+            (Some("on"), Some("dry"), Some("autoAA"), Some(22.0))
+        );
+        assert_eq!(i["myFanSpeedIsRunning"], true);
+        assert_eq!(d["aircons"]["ac1"]["zones"]["z03"]["value"], 80);
+        assert_eq!(d["aircons"]["ac1"]["zones"]["z01"]["setTemp"], 21.0);
+        assert!(!st.my_fan_unsupported);
+        assert!(st.pending.is_empty(), "confirmed and reflected");
     }
 
     #[test]

@@ -42,7 +42,8 @@ Options:
       --state-file PATH  tablet-side state (default /var/lib/ductbridge/state.json)
       --listen-only      never transmit (default)
       --active           answer the control box's Pings (replaces the tablet)
-      --simulate         use a simulated control box instead of the serial port
+            --simulate         use a simulated control box instead of the serial port
+      --simulate-legacy  the same, simulating an older box that only speaks XML
       --probe FILE       read-only probe of a legacy (XML) control box: send
                          getSystemData, getZoneData and getClock once each,
                          save the replies to FILE (scrubbed) and FILE.raw,
@@ -66,6 +67,8 @@ pub struct Config {
     /// Talk to a simulated control box instead of the serial port (implies
     /// active mode; never touches the bus).
     pub simulate: bool,
+    /// Simulate an older control box that only speaks legacy XML.
+    pub simulate_legacy: bool,
     /// Tablet-side features offered to apps; the others are hidden and off.
     pub features: Offered,
 }
@@ -80,6 +83,7 @@ impl Default for Config {
             api: ApiInfo::default(),
             state_file: "/var/lib/ductbridge/state.json".into(),
             simulate: false,
+            simulate_legacy: false,
             features: Offered::default(),
         }
     }
@@ -151,10 +155,11 @@ fn set(cfg: &mut Config, key: &str, v: &str) -> Result<(), String> {
         "http_bind" => cfg.http_bind = v.to_string(),
         "state_file" => cfg.state_file = v.to_string(),
         "simulate" => {
-            cfg.simulate = match v {
-                "true" => true,
-                "false" => false,
-                _ => return Err(format!("simulate {v:?} (true or false)")),
+            (cfg.simulate, cfg.simulate_legacy) = match v {
+                "true" => (true, false),
+                "legacy" => (true, true),
+                "false" => (false, false),
+                _ => return Err(format!("simulate {v:?} (true, legacy or false)")),
             }
         }
         "features" => {
@@ -222,6 +227,7 @@ where
         };
         match flag.as_str() {
             "-h" | "--help" | "-V" | "--version" | "--listen-only" | "--active" | "--simulate"
+            | "--simulate-legacy"
                 if inline.is_some() =>
             {
                 return Err(format!("{flag} takes no value"))
@@ -236,6 +242,7 @@ where
             "--listen-only" => overrides.push(("mode".into(), "listen-only".into())),
             "--active" => overrides.push(("mode".into(), "active".into())),
             "--simulate" => overrides.push(("simulate".into(), "true".into())),
+            "--simulate-legacy" => overrides.push(("simulate".into(), "legacy".into())),
             "--probe" => probe = Some(value(&flag)?.into()),
             _ => return Err(format!("unknown argument {a:?}\n\n{USAGE}")),
         }
@@ -295,6 +302,11 @@ mod tests {
         assert!(!c.simulate);
         assert!(run("--simulate", no_file).unwrap().simulate);
         assert!(run("--simulate=yes", no_file).is_err());
+        let c = run("--simulate-legacy", no_file).unwrap();
+        assert!(c.simulate && c.simulate_legacy);
+        assert!(!run("--simulate", no_file).unwrap().simulate_legacy);
+        let f = |_: &Path| Ok("simulate = legacy".to_string());
+        assert!(run("", f).unwrap().simulate_legacy);
         match from_args(args("--probe out.txt --port /dev/ttyX"), no_file).unwrap() {
             Action::Probe(c, out) => {
                 assert_eq!(out, PathBuf::from("out.txt"));

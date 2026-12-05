@@ -242,8 +242,13 @@ fn main() -> ExitCode {
     log::init(cfg.log_level);
     if cfg.simulate {
         log_info!(
-            "ductbridge {} starting: simulated control box, mode Active",
-            env!("CARGO_PKG_VERSION")
+            "ductbridge {} starting: simulated {}control box, mode Active",
+            env!("CARGO_PKG_VERSION"),
+            if cfg.simulate_legacy {
+                "legacy XML "
+            } else {
+                ""
+            }
         );
     } else {
         log_info!(
@@ -305,7 +310,11 @@ fn main() -> ExitCode {
         std::thread::spawn(move || http::serve(listener, handle, info));
     }
     if cfg.simulate {
-        let mut link = ductbridge::sim::SimLink::new();
+        let mut link = if cfg.simulate_legacy {
+            ductbridge::sim::SimLink::new_legacy()
+        } else {
+            ductbridge::sim::SimLink::new()
+        };
         match run(&mut link, &mut bridge) {
             Ok(()) => log_error!("simulated control box stopped"),
             Err(e) => log_error!("simulated control box: {e}"),

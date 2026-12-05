@@ -364,6 +364,13 @@ fresh air fitted. It answers getSystemData/flushes/writes like a CB,
 reports changes in reply to empty polls, re-reports status every 30 s
 (keeps the unit online) and drifts sensor temperatures towards the setpoint
 while cooling/heating. For trying the phone app / HA without hardware.
+`--simulate-legacy` (config `simulate = legacy`) runs the same system as an
+older XML-only box shaped like the real one's probe replies: XML
+`getSystemData`/`getZoneData` (zones above its 4 get `<ack>0</ack>`), one
+reply per `setSystemData`/`setZoneData` command echoing the new state,
+`<ack>0</ack>` for anything else (installer settings), `<request>Unknown
+</request>` for `setCAN`, unit type 25, Ping every 150 ms. It accepts
+MyFan (`fanSpeed=5`).
 
 ### Verify on install day
 
