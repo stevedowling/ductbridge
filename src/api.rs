@@ -377,7 +377,7 @@ fn all_system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value,
         // Empty, as a tablet with nothing of each kind sends them.
         "myLights": { "lights": {}, "groups": {}, "groupsOrder": [], "system": {} },
         "myThings": { "things": {}, "groups": {}, "groupsOrder": [], "system": {} },
-        "myScenes": { "scenes": {}, "scenesOrder": [] },
+        "myScenes": app.scenes,
         "snapshots": {},
         "mySensors": { "sensors": {}, "sensorsOrder": [] },
         "myMonitors": { "monitors": {}, "monitorsOrder": [] },
@@ -452,7 +452,7 @@ pub fn query_param(query: &str, name: &str) -> Option<String> {
 
 /// The `json` parameter: raw JSON as sent by phone apps (where `+` is a
 /// literal plus, e.g. in `2.4e+1`), else percent/form-decoded.
-fn json_param(query: &str) -> Result<Value, String> {
+pub(crate) fn json_param(query: &str) -> Result<Value, String> {
     let raw = query_param_raw(query, "json").ok_or("missing json parameter")?;
     if let Ok(v) = serde_json::from_str(raw) {
         return Ok(v);

@@ -89,6 +89,8 @@ pub struct AppState {
     pub quiet_night_saved: Option<Saved>,
     /// Quiet night start/end writes not yet reflected by the control box.
     pub quiet_night_transition: Option<Transition>,
+    /// Scenes added and edited from apps.
+    pub scenes: crate::scenes::Scenes,
 }
 
 impl Default for AppState {
@@ -109,6 +111,7 @@ impl Default for AppState {
             quiet_night_running: false,
             quiet_night_saved: None,
             quiet_night_transition: None,
+            scenes: crate::scenes::Scenes::default(),
         }
     }
 }
@@ -154,7 +157,7 @@ impl AppState {
     /// MyAuto targets to cool 24 / heat 20, cap timers, drop bad names.
     /// Returns what was repaired.
     pub fn normalize(&mut self) -> Vec<String> {
-        let mut fixed = Vec::new();
+        let mut fixed = self.scenes.normalize();
         if !targets_valid(self.my_auto_cool_target, self.my_auto_heat_target) {
             fixed.push(format!(
                 "MyAuto targets cool {} / heat {} invalid; reset to {DEFAULT_COOL_TARGET} / {DEFAULT_HEAT_TARGET}",
@@ -312,6 +315,11 @@ mod tests {
         };
         s.names.system = Some("Home".into());
         s.names.zones.insert(2, "Bed 1".into());
+        s.scenes.scenes.insert(
+            "s10001".into(),
+            serde_json::json!({"id":"s10001","name":"Morning","startTime":390,"activeDays":30}),
+        );
+        s.scenes.scenes_order.push("s10001".into());
         save(&p, &s).unwrap();
         let (back, warnings) = load(&p);
         assert!(warnings.is_empty(), "{warnings:?}");

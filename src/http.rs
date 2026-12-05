@@ -92,15 +92,16 @@ pub fn route(
                 }
             }
         }
-        p @ ("/setAircon" | "/setMySystem") => {
+        p @ ("/setAircon" | "/setMySystem" | "/setScene" | "/runScene") => {
             let name = &p[1..];
             let now = Instant::now();
             let result = handle
                 .submit(now, |st| {
-                    let plan = if name == "setAircon" {
-                        api::set_aircon(&req.query, st, now)?
-                    } else {
-                        api::set_my_system(&req.query, st)?
+                    let plan = match name {
+                        "setAircon" => api::set_aircon(&req.query, st, now)?,
+                        "setScene" => crate::scenes::set_scene(&req.query, st)?,
+                        "runScene" => crate::scenes::run_scene(&req.query, st)?,
+                        _ => api::set_my_system(&req.query, st)?,
                     };
                     for w in &plan.writes {
                         log_info!("API write: {}", crate::describe(w));
@@ -325,6 +326,17 @@ mod tests {
         assert_eq!(out, encode("setCAN 0701abcde0500020330000100"));
 
         assert_eq!(get(addr, "/setLights?json={}").1["ack"], false);
+        // Scenes: added from an app, listed in getSystemData; not run yet.
+        let (_, d) = get(
+            addr,
+            r#"/setScene?json={"id":"s10001","name":"Morning","startTime":390}"#,
+        );
+        assert_eq!(d["ack"], true, "{d}");
+        let (_, d) = get(addr, "/getSystemData");
+        assert_eq!(d["myScenes"]["scenes"]["s10001"]["name"], "Morning");
+        assert_eq!(d["myScenes"]["scenesOrder"], json!(["s10001"]));
+        let (_, d) = get(addr, r#"/runScene?json="s10001""#);
+        assert_eq!(d["ack"], false);
         assert_eq!(get(addr, "/nope").0, 404);
         let (status, s) = get(addr, "/ductbridge/status");
         assert_eq!(status, 200);
