@@ -9,8 +9,10 @@
 //!   setpoint in the direction of the current mode.
 //! - MyAuto: switch between cool and heat to keep sensor zones within the
 //!   cool/heat targets; reported as mode "myauto".
-//! - Quiet night: between 22:00 and 06:00, while cooling, switch to fan only
-//!   and restore the previous settings at 06:00.
+//! - Quiet night (MySleep$aver): in its window (default 22:00–06:00), once
+//!   cooling has brought the open sensor zones close to their setpoints,
+//!   switch to fan only (or low-fan cooling), resume cooling if a zone gets
+//!   too warm, and restore the previous settings when the window ends.
 //!
 //! Behaviour follows observed behaviour of the original tablet; items marked
 //! "unverified" are logged when they act, to be confirmed on install day.
@@ -21,7 +23,8 @@ use crate::api::{view, write, View};
 use crate::bridge::{BusState, Plan};
 use crate::registers::{SystemStatus, ZoneState};
 use crate::state::{
-    targets_valid, AppState, Saved, Step, Transition, DEFAULT_COOL_TARGET, DEFAULT_HEAT_TARGET,
+    targets_valid, AppState, NightMode, Saved, Step, Transition, DEFAULT_COOL_TARGET,
+    DEFAULT_HEAT_TARGET,
 };
 
 const MODE_COOL: u8 = 1;
@@ -29,9 +32,10 @@ const MODE_HEAT: u8 = 2;
 const MODE_VENT: u8 = 3;
 /// 16 °C on the wire (°C × 2).
 const QUIET_SET_TEMP: u8 = 32;
-/// Quiet night window, local time, minutes after midnight.
+/// Default quiet night window, local time, minutes after midnight.
 pub const QUIET_START: u16 = 22 * 60;
 pub const QUIET_END: u16 = 6 * 60;
+const FAN_LOW_SPEED: u8 = 1;
 /// Evaluations (30 s apart) a quiet-night transition may take before it is
 /// given up: about 10 minutes.
 pub const TRANSITION_ATTEMPTS: u32 = 20;
@@ -245,19 +249,15 @@ fn zone_write(v: &View, n: u8, open: bool, percent: u8, set: u8) -> crate::recor
     )
 }
 
-fn in_quiet_window(minute: u16) -> bool {
-    !(QUIET_END..QUIET_START).contains(&minute)
-}
-
 /// Periodic evaluation of quiet night, MyAuto and climate control.
-/// `minute` is local time in minutes after midnight, or `None` when the
-/// clock is not known to be right (not synchronised by NTP): quiet night
-/// then does not start, and a running one waits for the clock (or for
-/// being disabled) before ending.
-pub fn evaluate(st: &BusState, now: Instant, minute: Option<u16>) -> Plan {
+/// `local` is local time, or `None` when the clock is not known to be
+/// right (not synchronised by NTP): quiet night then does not start, and a
+/// running one waits for the clock (or for being disabled) before ending.
+pub fn evaluate(st: &BusState, now: Instant, local: Option<Local>) -> Plan {
     let Ok(v) = view(st, now) else {
         return Plan::default();
     };
+    let minute = local.map(|l| l.minute);
     // Features not offered count as disabled: a running quiet night ends
     // and restores, as if it had been switched off.
     let mut app = st.offered.effective(&st.app);
@@ -266,7 +266,8 @@ pub fn evaluate(st: &BusState, now: Instant, minute: Option<u16>) -> Plan {
     // Stopping (disabled, or the window ended) supersedes an unfinished
     // start: drop its outstanding writes and restore instead.
     let stop = app.quiet_night_running
-        && (!app.quiet_night_enabled || minute.map(in_quiet_window) == Some(false));
+        && (!app.quiet_night_enabled
+            || minute.map(|m| app.sleep_saver.in_window(m)) == Some(false));
     let mut force = Vec::new();
     if stop
         && app
@@ -284,7 +285,7 @@ pub fn evaluate(st: &BusState, now: Instant, minute: Option<u16>) -> Plan {
             .push("quiet night: stopping before its start completed".into());
     }
     if app.quiet_night_transition.is_none() {
-        quiet_night(&v, &mut app, minute, &force, &mut plan);
+        quiet_night(&v, &mut app, local, &force, &mut plan);
     }
     // While quiet night is starting or ending, the other features wait:
     // they would build on the values being replaced.
@@ -386,82 +387,183 @@ fn transition_write(v: &View, steps: &mut Vec<Step>, plan: &mut Plan, step: Step
     steps.push(step);
 }
 
+/// Local time as one number of minutes, to measure time between switches.
+fn stamp(l: Local) -> u32 {
+    l.day * 24 * 60 + u32::from(l.minute)
+}
+
+/// Has `min_switch_minutes` passed since quiet night last switched? A
+/// switch stamped in the future (the clock went back) counts as long ago.
+fn switch_allowed(app: &AppState, now: Option<u32>) -> bool {
+    match (app.quiet_night_switched, now) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(then), Some(now)) => {
+            now < then || now - then >= u32::from(app.sleep_saver.min_switch_minutes)
+        }
+    }
+}
+
+/// The open sensor zones counted at night that are `margin(zone)` °C or
+/// more above `set` (open and setpoint on the wire for each zone), as
+/// "zN m/set" for the log.
+fn warm_zones(
+    zs: &[Zone],
+    cfg: &crate::state::SleepSaverSettings,
+    set: impl Fn(&Zone) -> Option<(bool, u8)>,
+    margin: impl Fn(u8) -> f32,
+) -> Vec<String> {
+    zs.iter()
+        .filter(|z| z.has_sensor && cfg.counts(z.n))
+        .filter_map(|z| {
+            let (open, s) = set(z)?;
+            let m = z.measured?;
+            let s = s as f32 / 2.0;
+            (open && m >= s + margin(z.n)).then(|| format!("z{} {m:.1}/{s:.1} °C", z.n))
+        })
+        .collect()
+}
+
+/// Restore what quiet night replaced; on/off stays as it is now (whether
+/// the original also turns the unit off is unverified).
+fn quiet_night_restore(
+    v: &View,
+    app: &mut AppState,
+    p: [u8; 7],
+    force: &[(u8, u8)],
+    steps: &mut Vec<Step>,
+    plan: &mut Plan,
+) {
+    if let Some(saved) = app.quiet_night_saved.take() {
+        let mut s = p;
+        s[1..6].copy_from_slice(&saved.status[1..6]);
+        if s != p || force.contains(&(SystemStatus::REG, 0)) {
+            let step = Step {
+                register: SystemStatus::REG,
+                zone: 0,
+                target: s,
+                from: p,
+            };
+            transition_write(v, steps, plan, step);
+        }
+        for z in zones(v) {
+            if let Some((_, sp)) = saved.zones.iter().find(|(n, _)| *n == z.n) {
+                if sp[1] != z.p[1] || sp[3] != z.p[3] || force.contains(&(ZoneState::REG, z.n)) {
+                    let target = [z.n, sp[1], 0, sp[3], 0, 0, 0];
+                    let step = Step {
+                        register: ZoneState::REG,
+                        zone: z.n,
+                        target,
+                        from: z.p,
+                    };
+                    transition_write(v, steps, plan, step);
+                }
+            }
+        }
+    }
+    app.quiet_night_running = false;
+}
+
+/// Quiet night (MySleep$aver). In the window, while on and cooling, it
+/// switches to the night mode once every open sensor zone is within
+/// `cool_enough` of its setpoint; while it runs, an open sensor zone
+/// `too_warm` above its pre-night setpoint resumes cooling (the previous
+/// settings are restored, and the night mode comes back once cool enough
+/// again), at most once per `min_switch_minutes`. The window's end, or
+/// disabling it, restores the previous settings.
+///
 /// `force`: registers (register, zone) to restore even if they already show
 /// the saved value (outstanding writes of a superseded start).
 fn quiet_night(
     v: &View,
     app: &mut AppState,
-    minute: Option<u16>,
+    local: Option<Local>,
     force: &[(u8, u8)],
     plan: &mut Plan,
 ) {
     let Some(p) = desired_status(v) else { return };
+    let cfg = app.sleep_saver.clone();
     // Unknown time: neither in nor out of the window.
-    let in_window = minute.map(in_quiet_window);
+    let in_window = local.map(|l| cfg.in_window(l.minute));
+    let now = local.map(stamp);
+    if !app.quiet_night_running && (!app.quiet_night_enabled || in_window == Some(false)) {
+        app.quiet_night_switched = None; // night over (e.g. ended while cooling resumed)
+    }
     let mut steps = Vec::new();
     if app.quiet_night_running && (!app.quiet_night_enabled || in_window == Some(false)) {
-        // Restore what quiet night replaced; on/off stays as it is now
-        // (whether the original also turns the unit off is unverified).
-        if let Some(saved) = app.quiet_night_saved.take() {
-            let mut s = p;
-            s[1..6].copy_from_slice(&saved.status[1..6]);
-            if s != p || force.contains(&(SystemStatus::REG, 0)) {
-                let step = Step {
-                    register: SystemStatus::REG,
-                    zone: 0,
-                    target: s,
-                    from: p,
-                };
-                transition_write(v, &mut steps, plan, step);
-            }
-            for z in zones(v) {
-                if let Some((_, sp)) = saved.zones.iter().find(|(n, _)| *n == z.n) {
-                    if sp[1] != z.p[1] || sp[3] != z.p[3] || force.contains(&(ZoneState::REG, z.n))
-                    {
-                        let target = [z.n, sp[1], 0, sp[3], 0, 0, 0];
-                        let step = Step {
-                            register: ZoneState::REG,
-                            zone: z.n,
-                            target,
-                            from: z.p,
-                        };
-                        transition_write(v, &mut steps, plan, step);
-                    }
-                }
-            }
-        }
-        app.quiet_night_running = false;
+        quiet_night_restore(v, app, p, force, &mut steps, plan);
+        app.quiet_night_switched = None;
         plan.log.push(
             "quiet night: ended, previous settings restored (unit left on/off as is; unverified)"
                 .into(),
         );
+    } else if app.quiet_night_running && p[0] == 1 && switch_allowed(app, now) {
+        let zs = zones(v);
+        let saved = app.quiet_night_saved.as_ref().map(|s| s.zones.clone());
+        let saved = saved.unwrap_or_default();
+        let warm = warm_zones(
+            &zs,
+            &cfg,
+            |z| {
+                let (_, sp) = saved.iter().find(|(n, _)| *n == z.n)?;
+                Some((sp[1] & 0x80 != 0, sp[3]))
+            },
+            |n| cfg.too_warm_for(n),
+        );
+        if !warm.is_empty() {
+            quiet_night_restore(v, app, p, &[], &mut steps, plan);
+            app.quiet_night_switched = now;
+            plan.log.push(format!(
+                "quiet night: too warm ({}), cooling resumed",
+                warm.join(", ")
+            ));
+        }
     } else if !app.quiet_night_running
         && app.quiet_night_enabled
         && in_window == Some(true)
         && p[0] == 1
         && p[1] == MODE_COOL
+        && switch_allowed(app, now)
     {
         // Start while in the window and cooling (cool, or MyAuto cooling,
         // which is "cool" on the bus). Exact trigger unverified.
         let zs = zones(v);
+        // Temperatures come in tenths: "within 0.5" means warm from 0.6 up.
+        let warm = warm_zones(
+            &zs,
+            &cfg,
+            |z| Some((z.open(), z.p[3])),
+            |n| cfg.cool_enough_for(n) + 0.05,
+        );
+        if !warm.is_empty() {
+            return; // keep cooling until the zones are close enough
+        }
         app.quiet_night_saved = Some(Saved {
             status: p,
             zones: zs.iter().map(|z| (z.n, z.p)).collect(),
         });
         app.quiet_night_running = true;
+        app.quiet_night_switched = now;
         let mut s = p;
-        s[1] = MODE_VENT;
-        if s[4] == 0 {
-            s[3] = QUIET_SET_TEMP;
+        match cfg.night_mode {
+            NightMode::Vent => {
+                s[1] = MODE_VENT;
+                if s[4] == 0 {
+                    s[3] = QUIET_SET_TEMP;
+                }
+            }
+            NightMode::LowFan => s[2] = FAN_LOW_SPEED,
         }
-        let step = Step {
-            register: SystemStatus::REG,
-            zone: 0,
-            target: s,
-            from: p,
-        };
-        transition_write(v, &mut steps, plan, step);
-        for z in zs {
+        if s != p {
+            let step = Step {
+                register: SystemStatus::REG,
+                zone: 0,
+                target: s,
+                from: p,
+            };
+            transition_write(v, &mut steps, plan, step);
+        }
+        for z in zs.into_iter().filter(|_| cfg.night_mode == NightMode::Vent) {
             let target = if z.has_sensor && z.p[3] != QUIET_SET_TEMP {
                 [z.n, z.p[1], 0, QUIET_SET_TEMP, 0, 0, 0]
             } else if !z.has_sensor && z.open() && z.p[1] & 0x7f != 100 {
@@ -477,8 +579,14 @@ fn quiet_night(
             };
             transition_write(v, &mut steps, plan, step);
         }
-        plan.log
-            .push("quiet night: started, fan only until 06:00 (trigger unverified)".into());
+        let what = match cfg.night_mode {
+            NightMode::Vent => "fan only",
+            NightMode::LowFan => "cooling on low fan",
+        };
+        plan.log.push(format!(
+            "quiet night: started, {what} until {} (trigger unverified)",
+            crate::state::format_hhmm(cfg.end)
+        ));
     }
     if !steps.is_empty() {
         app.quiet_night_transition = Some(Transition {
@@ -888,6 +996,15 @@ mod tests {
     }
 
     /// A ready bus state with the given status and zones.
+    /// Local time `minute` on day 0.
+    fn at(minute: u16) -> Option<Local> {
+        Some(Local {
+            minute,
+            weekday: 0,
+            day: 0,
+        })
+    }
+
     fn bus(status: &str, zones: &[String], app: AppState) -> BusState {
         let t = Instant::now();
         let (mut b, h) = Bridge::new(TxMode::ListenOnly, t);
@@ -1066,12 +1183,12 @@ mod tests {
             z(4, true, 100, false, 22.0, None),      // no sensor
         ];
         let st = bus(&s(true, MODE_COOL, 22.0, 2), &zones, cc());
-        let p = evaluate(&st, Instant::now(), Some(NOON));
+        let p = evaluate(&st, Instant::now(), at(NOON));
         assert_eq!(status_write(&p).unwrap()[4], 1);
         assert!(p.log[0].contains("MyZone 2 -> 1"));
         // Already on the right zone: nothing to do.
         let st = bus(&s(true, MODE_COOL, 22.0, 1), &zones, cc());
-        assert!(evaluate(&st, Instant::now(), Some(NOON)).writes.is_empty());
+        assert!(evaluate(&st, Instant::now(), at(NOON)).writes.is_empty());
         // Heating looks the other way.
         let zones = [
             z(1, true, 100, true, 22.0, Some(21.0)),
@@ -1079,13 +1196,13 @@ mod tests {
         ];
         let st = bus(&s(true, MODE_HEAT, 22.0, 1), &zones, cc());
         assert_eq!(
-            status_write(&evaluate(&st, Instant::now(), Some(NOON))).unwrap()[4],
+            status_write(&evaluate(&st, Instant::now(), at(NOON))).unwrap()[4],
             2
         );
         // No zone needs it: MyZone unchanged.
         let zones = [z(1, true, 100, true, 22.0, Some(23.0))];
         let st = bus(&s(true, MODE_HEAT, 22.0, 1), &zones, cc());
-        assert!(evaluate(&st, Instant::now(), Some(NOON)).writes.is_empty());
+        assert!(evaluate(&st, Instant::now(), at(NOON)).writes.is_empty());
     }
 
     #[test]
@@ -1096,11 +1213,11 @@ mod tests {
         ];
         for status in [s(false, MODE_COOL, 22.0, 2), s(true, MODE_VENT, 22.0, 2)] {
             let st = bus(&status, &zones, cc());
-            assert!(evaluate(&st, Instant::now(), Some(NOON)).writes.is_empty());
+            assert!(evaluate(&st, Instant::now(), at(NOON)).writes.is_empty());
             assert!(!running(&st, Instant::now()).climate_control);
         }
         let st = bus(&s(true, MODE_COOL, 22.0, 2), &zones, AppState::default());
-        assert!(evaluate(&st, Instant::now(), Some(NOON)).writes.is_empty());
+        assert!(evaluate(&st, Instant::now(), at(NOON)).writes.is_empty());
     }
 
     fn my_auto(cooling: bool) -> AppState {
@@ -1120,7 +1237,7 @@ mod tests {
             z(3, true, 100, false, 20.0, None),
         ];
         let st = bus(&s(true, MODE_HEAT, 20.0, 1), &zones, my_auto(false));
-        let p = evaluate(&st, Instant::now(), Some(NOON));
+        let p = evaluate(&st, Instant::now(), at(NOON));
         let sw = status_write(&p).unwrap();
         assert_eq!((sw[1], sw[3], sw[4]), (MODE_COOL, wire(24.0), 2));
         assert!(p.app.as_ref().unwrap().my_auto_cooling);
@@ -1138,7 +1255,7 @@ mod tests {
             z(2, true, 100, true, 24.0, Some(18.0)), // coldest
         ];
         let st = bus(&s(true, MODE_COOL, 24.0, 1), &zones, my_auto(true));
-        let p = evaluate(&st, Instant::now(), Some(NOON));
+        let p = evaluate(&st, Instant::now(), at(NOON));
         let sw = status_write(&p).unwrap();
         assert_eq!((sw[1], sw[3], sw[4]), (MODE_HEAT, wire(20.0), 2));
         assert!(!p.app.unwrap().my_auto_cooling);
@@ -1151,7 +1268,7 @@ mod tests {
             z(2, true, 100, true, 24.0, Some(18.0)), // too cold
         ];
         let st = bus(&s(true, MODE_HEAT, 20.0, 2), &zones, my_auto(false));
-        let p = evaluate(&st, Instant::now(), Some(NOON));
+        let p = evaluate(&st, Instant::now(), at(NOON));
         // Status already heat / 20 °C / coldest zone: no status write needed.
         assert_eq!(status_write(&p), None);
         assert!(p.app.is_none(), "still heating");
@@ -1159,12 +1276,12 @@ mod tests {
         assert!(p.log.iter().any(|l| l.contains("unverified")));
         // Same tie while cooling stays cooling, MyZone the hottest.
         let st = bus(&s(true, MODE_COOL, 20.0, 2), &zones, my_auto(true));
-        let sw = status_write(&evaluate(&st, Instant::now(), Some(NOON))).unwrap();
+        let sw = status_write(&evaluate(&st, Instant::now(), at(NOON))).unwrap();
         assert_eq!((sw[1], sw[3], sw[4]), (MODE_COOL, wire(24.0), 1));
         // All in range: keep the sub-mode and its target, MyZone untouched.
         let zones = [z(1, true, 100, true, 24.0, Some(22.0))];
         let st = bus(&s(true, MODE_COOL, 22.0, 1), &zones, my_auto(true));
-        let p = evaluate(&st, Instant::now(), Some(NOON));
+        let p = evaluate(&st, Instant::now(), at(NOON));
         let sw = status_write(&p).unwrap();
         assert_eq!((sw[1], sw[3], sw[4]), (MODE_COOL, wire(24.0), 1));
     }
@@ -1177,7 +1294,7 @@ mod tests {
             ..my_auto(true)
         };
         let st = bus(&s(true, MODE_COOL, 22.0, 0), &zones, app);
-        let p = evaluate(&st, Instant::now(), Some(NOON));
+        let p = evaluate(&st, Instant::now(), at(NOON));
         let a = p.app.as_ref().unwrap();
         assert_eq!((a.my_auto_cool_target, a.my_auto_heat_target), (24.0, 20.0));
         let sw = status_write(&p).unwrap();
@@ -1195,7 +1312,7 @@ mod tests {
 
     fn quiet_zones() -> [String; 3] {
         [
-            z(1, true, 100, true, 23.0, Some(26.0)),
+            z(1, true, 100, true, 23.0, Some(23.5)),
             z(2, true, 40, false, 23.0, None), // open percent zone
             z(3, false, 0, false, 23.0, None), // closed percent zone
         ]
@@ -1204,7 +1321,7 @@ mod tests {
     /// The zones once quiet night's writes are reflected.
     fn night_zones() -> [String; 3] {
         [
-            z(1, true, 100, true, 16.0, Some(26.0)),
+            z(1, true, 100, true, 16.0, Some(23.5)),
             z(2, true, 100, false, 23.0, None),
             z(3, false, 0, false, 23.0, None),
         ]
@@ -1215,10 +1332,10 @@ mod tests {
         let status = s(true, MODE_COOL, 23.0, 0);
         let st = bus(&status, &quiet_zones(), quiet());
         // 21:59: not yet (climate control may still act).
-        let p = evaluate(&st, Instant::now(), Some(21 * 60 + 59));
+        let p = evaluate(&st, Instant::now(), at(21 * 60 + 59));
         assert!(!p.app.as_ref().is_some_and(|a| a.quiet_night_running));
         // 22:00: starts.
-        let p = evaluate(&st, Instant::now(), Some(QUIET_START));
+        let p = evaluate(&st, Instant::now(), at(QUIET_START));
         let app = p.app.clone().unwrap();
         assert!(app.quiet_night_running);
         let sw = status_write(&p).unwrap();
@@ -1239,7 +1356,7 @@ mod tests {
             ..bus(&s(true, MODE_VENT, 16.0, 0), &night_zones(), quiet())
         };
         assert!(running(&st, Instant::now()).quiet_night);
-        let p = evaluate(&st, Instant::now(), Some(QUIET_END - 1));
+        let p = evaluate(&st, Instant::now(), at(QUIET_END - 1));
         // The start is reflected: the transition completes, nothing written.
         assert!(p.writes.is_empty());
         let app = p.app.unwrap();
@@ -1247,17 +1364,214 @@ mod tests {
         let st = BusState { app, ..st };
 
         // 06:00: restored (mode, setpoint), unit left on.
-        let p = evaluate(&st, Instant::now(), Some(QUIET_END));
+        let p = evaluate(&st, Instant::now(), at(QUIET_END));
         let sw = status_write(&p).unwrap();
         assert_eq!((sw[0], sw[1], sw[3]), (1, MODE_COOL, wire(23.0)));
         assert!(!p.app.as_ref().unwrap().quiet_night_running);
         assert!(p.app.unwrap().quiet_night_saved.is_none());
     }
 
+    fn quiet_with(f: impl FnOnce(&mut crate::state::SleepSaverSettings)) -> AppState {
+        let mut app = quiet();
+        f(&mut app.sleep_saver);
+        app
+    }
+
+    #[test]
+    fn quiet_night_window_is_configurable() {
+        let app = quiet_with(|c| {
+            c.start = 23 * 60 + 30;
+            c.end = 5 * 60;
+        });
+        let st = bus(&s(true, MODE_COOL, 23.0, 0), &quiet_zones(), app.clone());
+        let p = evaluate(&st, Instant::now(), at(23 * 60 + 29));
+        assert!(!p.app.is_some_and(|a| a.quiet_night_running));
+        let p = evaluate(&st, Instant::now(), at(23 * 60 + 30));
+        let started = p.app.unwrap();
+        assert!(started.quiet_night_running);
+        assert!(p.log[0].contains("until 05:00"), "{:?}", p.log);
+        let st = BusState {
+            app: started,
+            ..bus(&s(true, MODE_VENT, 16.0, 0), &night_zones(), app)
+        };
+        let p = evaluate(&st, Instant::now(), at(4 * 60 + 59));
+        assert!(p.app.unwrap().quiet_night_running);
+        let p = evaluate(&st, Instant::now(), at(5 * 60));
+        assert!(!p.app.unwrap().quiet_night_running);
+        // A window within one day works too.
+        let c = crate::state::SleepSaverSettings {
+            start: 60,
+            end: 120,
+            ..Default::default()
+        };
+        assert!(!c.in_window(59) && c.in_window(60) && c.in_window(119) && !c.in_window(120));
+    }
+
+    #[test]
+    fn quiet_night_waits_until_cool_enough() {
+        let warm = [
+            z(1, true, 100, true, 23.0, Some(23.6)),
+            z(2, true, 40, false, 23.0, None),
+            z(3, false, 0, true, 23.0, Some(30.0)), // closed: ignored
+        ];
+        let st = bus(&s(true, MODE_COOL, 23.0, 0), &warm, quiet());
+        let p = evaluate(&st, Instant::now(), at(QUIET_START));
+        assert!(!p.app.as_ref().is_some_and(|a| a.quiet_night_running));
+        assert!(status_write(&p).is_none_or(|w| w[1] == MODE_COOL));
+        // Within 0.5 °C: starts.
+        let ok = [
+            z(1, true, 100, true, 23.0, Some(23.5)),
+            z(2, true, 40, false, 23.0, None),
+            z(3, false, 0, true, 23.0, Some(30.0)),
+        ];
+        let st = bus(&s(true, MODE_COOL, 23.0, 0), &ok, quiet());
+        let p = evaluate(&st, Instant::now(), at(QUIET_START + 90));
+        let app = p.app.unwrap();
+        assert!(app.quiet_night_running);
+        assert_eq!(app.quiet_night_switched, Some(QUIET_START as u32 + 90));
+    }
+
+    #[test]
+    fn quiet_night_resumes_cooling_when_too_warm_and_comes_back() {
+        let t0 = QUIET_START;
+        let st = bus(&s(true, MODE_COOL, 23.0, 0), &quiet_zones(), quiet());
+        let started = evaluate(&st, Instant::now(), at(t0)).app.unwrap();
+        // Overnight zone 1 warms to 1.5 °C above its 23 °C setpoint.
+        let warm = [
+            z(1, true, 100, true, 16.0, Some(24.5)),
+            z(2, true, 100, false, 23.0, None),
+            z(3, false, 0, false, 23.0, None),
+        ];
+        let night = |app: AppState, zones: &[String], status: &str| BusState {
+            app,
+            ..bus(status, zones, quiet())
+        };
+        let mut started = started;
+        started.quiet_night_transition = None;
+        let st = night(started.clone(), &warm, &s(true, MODE_VENT, 16.0, 0));
+        // Within 20 minutes of the switch: waits.
+        let p = evaluate(&st, Instant::now(), at(t0 + 19));
+        assert!(p.app.is_none_or(|a| a.quiet_night_running));
+        // After 20 minutes: previous settings restored, night still on.
+        let p = evaluate(&st, Instant::now(), at(t0 + 20));
+        let sw = status_write(&p).unwrap();
+        assert_eq!((sw[1], sw[3]), (MODE_COOL, wire(23.0)));
+        assert_eq!(zone_writes(&p)[0].payload[3], wire(23.0));
+        assert!(
+            p.log.iter().any(|l| l.contains("cooling resumed")),
+            "{:?}",
+            p.log
+        );
+        let mut cooling = p.app.unwrap();
+        assert!(!cooling.quiet_night_running && cooling.quiet_night_enabled);
+        assert_eq!(cooling.quiet_night_switched, Some(t0 as u32 + 20));
+        cooling.quiet_night_transition = None;
+        // Cool again 10 minutes later: waits for the minimum time.
+        let st = night(cooling, &quiet_zones(), &s(true, MODE_COOL, 23.0, 0));
+        let p = evaluate(&st, Instant::now(), at(t0 + 30));
+        assert!(!p.app.is_some_and(|a| a.quiet_night_running));
+        let p = evaluate(&st, Instant::now(), at(t0 + 40));
+        let app = p.app.clone().unwrap();
+        assert!(app.quiet_night_running);
+        assert_eq!(status_write(&p).unwrap()[1], MODE_VENT);
+        // The window's end clears the switch time.
+        let mut app = app;
+        app.quiet_night_transition = None;
+        let st = night(app, &night_zones(), &s(true, MODE_VENT, 16.0, 0));
+        let p = evaluate(&st, Instant::now(), at(QUIET_END));
+        assert_eq!(p.app.unwrap().quiet_night_switched, None);
+    }
+
+    #[test]
+    fn quiet_night_room_overrides() {
+        use crate::state::RoomSettings;
+        // Zone 1 (living room) ignored, zone 2 (bedroom) resumes at 1.0 °C.
+        let rooms = |c: &mut crate::state::SleepSaverSettings| {
+            c.rooms.insert(
+                1,
+                RoomSettings {
+                    ignore: true,
+                    ..Default::default()
+                },
+            );
+            c.rooms.insert(
+                2,
+                RoomSettings {
+                    too_warm: Some(1.0),
+                    ..Default::default()
+                },
+            );
+        };
+        let app = quiet_with(rooms);
+        // The warm living room does not delay the start.
+        let zones = [
+            z(1, true, 100, true, 23.0, Some(26.0)),
+            z(2, true, 100, true, 23.0, Some(23.2)),
+        ];
+        let st = bus(&s(true, MODE_COOL, 23.0, 0), &zones, app.clone());
+        let p = evaluate(&st, Instant::now(), at(QUIET_START));
+        let mut started = p.app.unwrap();
+        assert!(started.quiet_night_running);
+        started.quiet_night_transition = None;
+        // Overnight: bedroom 1.0 °C over its 23 °C → cooling resumes.
+        let night = |m4: f32| {
+            [
+                z(1, true, 100, true, 16.0, Some(27.0)),
+                z(2, true, 100, true, 16.0, Some(m4)),
+            ]
+        };
+        let st = BusState {
+            app: started.clone(),
+            ..bus(&s(true, MODE_VENT, 16.0, 0), &night(23.9), app.clone())
+        };
+        let p = evaluate(&st, Instant::now(), at(QUIET_START + 30));
+        assert!(
+            p.app.is_none_or(|a| a.quiet_night_running),
+            "0.9 over: stays"
+        );
+        let st = BusState {
+            app: started,
+            ..bus(&s(true, MODE_VENT, 16.0, 0), &night(24.0), app)
+        };
+        let p = evaluate(&st, Instant::now(), at(QUIET_START + 30));
+        assert!(!p.app.unwrap().quiet_night_running);
+        assert!(
+            p.log.iter().any(|l| l.contains("z2 24.0/23.0")),
+            "{:?}",
+            p.log
+        );
+    }
+
+    #[test]
+    fn quiet_night_low_fan_keeps_cooling() {
+        let app = quiet_with(|c| c.night_mode = NightMode::LowFan);
+        let st = bus(&s(true, MODE_COOL, 23.0, 0), &quiet_zones(), app);
+        let p = evaluate(&st, Instant::now(), at(QUIET_START));
+        let sw = status_write(&p).unwrap();
+        assert_eq!(
+            (sw[1], sw[2], sw[3]),
+            (MODE_COOL, FAN_LOW_SPEED, wire(23.0))
+        );
+        assert!(zone_writes(&p).is_empty());
+        assert!(p.log[0].contains("cooling on low fan"), "{:?}", p.log);
+        let app = p.app.unwrap();
+        assert!(app.quiet_night_running);
+        // Restored to the previous fan (3, high) at the end.
+        let mut app = app;
+        app.quiet_night_transition = None;
+        // Overnight: cooling on low fan (fan 1).
+        let st = BusState {
+            app,
+            ..bus("0703abcde050101012e000100", &quiet_zones(), quiet())
+        };
+        let p = evaluate(&st, Instant::now(), at(QUIET_END));
+        assert_eq!(status_write(&p).unwrap()[2], 3);
+    }
+
     #[test]
     fn quiet_night_restores_zones_and_respects_off() {
         let st = bus(&s(true, MODE_COOL, 23.0, 1), &quiet_zones(), quiet());
-        let started = evaluate(&st, Instant::now(), Some(23 * 60));
+        let started = evaluate(&st, Instant::now(), at(23 * 60));
         // MyZone set: system setpoint untouched.
         assert_eq!(status_write(&started).unwrap()[3], wire(23.0));
         let app = started.app.unwrap();
@@ -1271,7 +1585,7 @@ mod tests {
             app,
             ..bus(&s(false, MODE_VENT, 23.0, 1), &night, quiet())
         };
-        let p = evaluate(&st, Instant::now(), Some(QUIET_END + 1));
+        let p = evaluate(&st, Instant::now(), at(QUIET_END + 1));
         let sw = status_write(&p).unwrap();
         assert_eq!((sw[0], sw[1]), (0, MODE_COOL), "stays off, mode restored");
         let zw = zone_writes(&p);
@@ -1283,21 +1597,19 @@ mod tests {
     #[test]
     fn quiet_night_needs_cooling_and_ends_when_disabled() {
         let st = bus(&s(true, MODE_HEAT, 23.0, 0), &quiet_zones(), quiet());
-        let p = evaluate(&st, Instant::now(), Some(23 * 60));
+        let p = evaluate(&st, Instant::now(), at(23 * 60));
         assert!(!p.app.is_some_and(|a| a.quiet_night_running));
         let st = bus(&s(false, MODE_COOL, 23.0, 0), &quiet_zones(), quiet());
-        assert!(evaluate(&st, Instant::now(), Some(23 * 60))
-            .writes
-            .is_empty());
+        assert!(evaluate(&st, Instant::now(), at(23 * 60)).writes.is_empty());
         // Disabled while running: restored at once.
         let st = bus(&s(true, MODE_COOL, 23.0, 0), &quiet_zones(), quiet());
-        let mut app = evaluate(&st, Instant::now(), Some(23 * 60)).app.unwrap();
+        let mut app = evaluate(&st, Instant::now(), at(23 * 60)).app.unwrap();
         app.quiet_night_enabled = false;
         let st = BusState {
             app,
             ..bus(&s(true, MODE_VENT, 16.0, 0), &night_zones(), quiet())
         };
-        let p = evaluate(&st, Instant::now(), Some(23 * 60 + 5));
+        let p = evaluate(&st, Instant::now(), at(23 * 60 + 5));
         assert_eq!(status_write(&p).unwrap()[1], MODE_COOL);
         assert!(!p.app.unwrap().quiet_night_running);
     }
@@ -1320,7 +1632,7 @@ mod tests {
             "myauto, quiet_night",
             bus(&s(true, MODE_COOL, 22.0, 2), &zones, cc()),
         );
-        let p = evaluate(&st, Instant::now(), Some(NOON));
+        let p = evaluate(&st, Instant::now(), at(NOON));
         assert!(p.writes.is_empty() && p.app.is_none(), "{p:?}");
         assert!(!running(&st, Instant::now()).climate_control);
 
@@ -1330,7 +1642,7 @@ mod tests {
             "climate_control, quiet_night",
             bus(&s(true, MODE_HEAT, 20.0, 1), &zones, my_auto(false)),
         );
-        let p = evaluate(&st, Instant::now(), Some(NOON));
+        let p = evaluate(&st, Instant::now(), at(NOON));
         assert!(p.writes.is_empty() && p.app.is_none(), "{p:?}");
         assert!(!running(&st, Instant::now()).my_auto);
 
@@ -1340,14 +1652,14 @@ mod tests {
             "myauto",
             bus(&s(true, MODE_COOL, 23.0, 0), &quiet_zones(), quiet()),
         );
-        let p = evaluate(&st, Instant::now(), Some(23 * 60));
+        let p = evaluate(&st, Instant::now(), at(23 * 60));
         assert!(p.writes.is_empty() && p.app.is_none(), "{p:?}");
     }
 
     #[test]
     fn hiding_a_running_quiet_night_restores_and_keeps_it_enabled() {
         let st = bus(&s(true, MODE_COOL, 23.0, 0), &quiet_zones(), quiet());
-        let app = evaluate(&st, Instant::now(), Some(23 * 60)).app.unwrap();
+        let app = evaluate(&st, Instant::now(), at(23 * 60)).app.unwrap();
         assert!(app.quiet_night_running);
         let st = hiding(
             "climate_control, myauto",
@@ -1356,7 +1668,7 @@ mod tests {
                 ..bus(&s(true, MODE_VENT, 16.0, 0), &night_zones(), quiet())
             },
         );
-        let p = evaluate(&st, Instant::now(), Some(23 * 60 + 5));
+        let p = evaluate(&st, Instant::now(), at(23 * 60 + 5));
         assert_eq!(status_write(&p).unwrap()[1], MODE_COOL);
         let app = p.app.unwrap();
         assert!(!app.quiet_night_running);
@@ -1383,7 +1695,7 @@ mod tests {
         let p = evaluate(&st, Instant::now(), None);
         assert!(!p.app.is_some_and(|a| a.quiet_night_running));
         // Running and the clock becomes unknown: keeps running...
-        let app = evaluate(&st, Instant::now(), Some(23 * 60)).app.unwrap();
+        let app = evaluate(&st, Instant::now(), at(23 * 60)).app.unwrap();
         let st = BusState {
             app,
             ..bus(&s(true, MODE_VENT, 16.0, 0), &night_zones(), quiet())
@@ -1406,11 +1718,11 @@ mod tests {
     #[test]
     fn dropped_quiet_night_writes_are_reissued() {
         let st = bus(&s(true, MODE_COOL, 23.0, 0), &quiet_zones(), quiet());
-        let app = evaluate(&st, Instant::now(), Some(23 * 60)).app.unwrap();
+        let app = evaluate(&st, Instant::now(), at(23 * 60)).app.unwrap();
         assert_eq!(app.quiet_night_transition.as_ref().unwrap().steps.len(), 3);
         // Nothing reflected, nothing pending (the session dropped them).
         let st = BusState { app, ..st };
-        let p = evaluate(&st, Instant::now(), Some(23 * 60 + 1));
+        let p = evaluate(&st, Instant::now(), at(23 * 60 + 1));
         assert_eq!(status_write(&p).unwrap()[1], MODE_VENT);
         assert_eq!(zone_writes(&p).len(), 2);
         assert!(p.log.iter().any(|l| l.contains("reissuing")));
@@ -1430,7 +1742,7 @@ mod tests {
                 },
             );
         }
-        let p = evaluate(&st, Instant::now(), Some(23 * 60 + 2));
+        let p = evaluate(&st, Instant::now(), at(23 * 60 + 2));
         assert!(p.writes.is_empty());
         assert_eq!(p.app.unwrap().quiet_night_transition.unwrap().attempts, 2);
     }
@@ -1438,7 +1750,7 @@ mod tests {
     #[test]
     fn transition_leaves_user_changes_alone_and_gives_up() {
         let st = bus(&s(true, MODE_COOL, 23.0, 0), &quiet_zones(), quiet());
-        let app = evaluate(&st, Instant::now(), Some(23 * 60)).app.unwrap();
+        let app = evaluate(&st, Instant::now(), at(23 * 60)).app.unwrap();
         // The user switched to heat and changed the zones meanwhile: none of
         // quiet night's writes is reissued over that.
         let changed = [
@@ -1450,7 +1762,7 @@ mod tests {
             app: app.clone(),
             ..bus(&s(true, MODE_HEAT, 23.0, 0), &changed, quiet())
         };
-        let p = evaluate(&st, Instant::now(), Some(23 * 60 + 1));
+        let p = evaluate(&st, Instant::now(), at(23 * 60 + 1));
         assert!(p.writes.is_empty());
         assert!(p.app.unwrap().quiet_night_transition.is_none());
         // Never reflected and never dropped (always pending): give up.
@@ -1470,7 +1782,7 @@ mod tests {
                 confirmed: false,
             },
         );
-        let p = evaluate(&st, Instant::now(), Some(23 * 60 + 2));
+        let p = evaluate(&st, Instant::now(), at(23 * 60 + 2));
         assert!(p.log.iter().any(|l| l.contains("giving up")));
         assert!(p.app.unwrap().quiet_night_transition.is_none());
     }
@@ -1482,7 +1794,7 @@ mod tests {
             ..my_auto(true)
         };
         let st = bus(&s(true, MODE_COOL, 24.0, 0), &quiet_zones(), app);
-        let app = evaluate(&st, Instant::now(), Some(23 * 60)).app.unwrap();
+        let app = evaluate(&st, Instant::now(), at(23 * 60)).app.unwrap();
         // Overnight: quiet values reflected, fan changed by the user.
         let night = format!(
             "0703abcde05{:02x}{:02x}01{:02x}000100",
@@ -1493,14 +1805,14 @@ mod tests {
             ..bus(&night, &night_zones(), AppState::default())
         };
         let st = BusState {
-            app: evaluate(&st, Instant::now(), Some(QUIET_START + 10))
+            app: evaluate(&st, Instant::now(), at(QUIET_START + 10))
                 .app
                 .unwrap_or(st.app.clone()),
             ..st
         };
         assert!(st.app.quiet_night_transition.is_none(), "start completed");
         // 06:00: only the restore is written, fan back to the saved high.
-        let p = evaluate(&st, Instant::now(), Some(QUIET_END));
+        let p = evaluate(&st, Instant::now(), at(QUIET_END));
         let sw = status_write(&p).unwrap();
         assert_eq!((sw[1], sw[2]), (MODE_COOL, 3));
         assert_eq!(
@@ -1526,7 +1838,7 @@ mod tests {
                 },
             );
         }
-        assert!(evaluate(&st, Instant::now(), Some(QUIET_END + 1))
+        assert!(evaluate(&st, Instant::now(), at(QUIET_END + 1))
             .writes
             .is_empty());
     }
@@ -1534,7 +1846,7 @@ mod tests {
     #[test]
     fn stopping_supersedes_an_unfinished_start() {
         let st = bus(&s(true, MODE_COOL, 23.0, 0), &quiet_zones(), quiet());
-        let app = evaluate(&st, Instant::now(), Some(23 * 60)).app.unwrap();
+        let app = evaluate(&st, Instant::now(), at(23 * 60)).app.unwrap();
         assert!(!app.quiet_night_transition.as_ref().unwrap().restore);
         // Only the status change got through; zones still unchanged, and
         // nothing pending (dropped). Then 06:00 arrives.
@@ -1542,7 +1854,7 @@ mod tests {
             app,
             ..bus(&s(true, MODE_VENT, 16.0, 0), &quiet_zones(), quiet())
         };
-        let p = evaluate(&st, Instant::now(), Some(QUIET_END));
+        let p = evaluate(&st, Instant::now(), at(QUIET_END));
         // No fan-only/16 °C reissue: the restore replaces the start.
         assert!(p
             .log
@@ -1558,10 +1870,10 @@ mod tests {
         assert!(app.quiet_night_transition.unwrap().restore);
         // Disabling mid-start does the same.
         let st = bus(&s(true, MODE_COOL, 23.0, 0), &quiet_zones(), quiet());
-        let mut app = evaluate(&st, Instant::now(), Some(23 * 60)).app.unwrap();
+        let mut app = evaluate(&st, Instant::now(), at(23 * 60)).app.unwrap();
         app.quiet_night_enabled = false;
         let st = BusState { app, ..st };
-        let p = evaluate(&st, Instant::now(), Some(23 * 60 + 1));
+        let p = evaluate(&st, Instant::now(), at(23 * 60 + 1));
         assert!(p
             .writes
             .iter()
@@ -1586,9 +1898,9 @@ mod tests {
         // Start accepted, pending entries since expired, mirror unchanged
         // (writes still buffered, e.g. across a reconnect). Then 06:00.
         let st = bus(&s(true, MODE_COOL, 23.0, 0), &quiet_zones(), quiet());
-        let app = evaluate(&st, Instant::now(), Some(23 * 60)).app.unwrap();
+        let app = evaluate(&st, Instant::now(), at(23 * 60)).app.unwrap();
         let st = BusState { app, ..st };
-        let p = evaluate(&st, Instant::now(), Some(QUIET_END));
+        let p = evaluate(&st, Instant::now(), at(QUIET_END));
         // The mirror already shows the saved values, yet every key is
         // rewritten so the restore lands after the buffered start writes.
         assert_eq!(status_write(&p).unwrap()[1], MODE_COOL);
@@ -1599,7 +1911,7 @@ mod tests {
     #[test]
     fn a_fresh_pending_write_is_waited_for_even_if_the_mirror_matches() {
         let st = bus(&s(true, MODE_COOL, 23.0, 0), &quiet_zones(), quiet());
-        let p = evaluate(&st, Instant::now(), Some(23 * 60));
+        let p = evaluate(&st, Instant::now(), at(23 * 60));
         let mut st = BusState {
             app: p.app.unwrap(),
             ..st
@@ -1623,7 +1935,7 @@ mod tests {
             pending: st.pending.clone(),
             ..bus(&s(true, MODE_VENT, 16.0, 0), &night_zones(), quiet())
         };
-        let p = evaluate(&st, Instant::now(), Some(23 * 60 + 1));
+        let p = evaluate(&st, Instant::now(), at(23 * 60 + 1));
         let left = p
             .app
             .map(|a| a.quiet_night_transition)
@@ -1644,7 +1956,7 @@ mod tests {
             ..my_auto(true)
         };
         let st = bus(&s(true, MODE_COOL, 24.0, 0), &quiet_zones(), app);
-        let p = evaluate(&st, Instant::now(), Some(22 * 60 + 30));
+        let p = evaluate(&st, Instant::now(), at(22 * 60 + 30));
         let app = p.app.unwrap();
         assert!(app.quiet_night_running);
         let st = BusState {
@@ -1657,9 +1969,7 @@ mod tests {
         };
         let r = running(&st, Instant::now());
         assert!(r.quiet_night && !r.my_auto && !r.climate_control);
-        assert!(evaluate(&st, Instant::now(), Some(23 * 60))
-            .writes
-            .is_empty());
+        assert!(evaluate(&st, Instant::now(), at(23 * 60)).writes.is_empty());
     }
 
     // ---------------------------------------------------------- MyFan
@@ -1691,7 +2001,7 @@ mod tests {
     /// The fan MyFan sends for this system (None: no write).
     fn fan_for(status: &str, zones: &[String], app: AppState) -> Option<u8> {
         let st = bus(status, zones, app);
-        status_write(&evaluate(&st, Instant::now(), Some(NOON))).map(|p| p[2])
+        status_write(&evaluate(&st, Instant::now(), at(NOON))).map(|p| p[2])
     }
 
     #[test]
@@ -1814,7 +2124,7 @@ mod tests {
         let mut st = bus(&cool_low, &eight(all, [29.0; 8]), off);
         st.auto_fan_unsupported = true;
         assert_eq!(
-            status_write(&evaluate(&st, Instant::now(), Some(NOON))).map(|p| p[2]),
+            status_write(&evaluate(&st, Instant::now(), at(NOON))).map(|p| p[2]),
             Some(FAN_HIGH)
         );
         // Not selected, or unit off: MyFan does nothing.
@@ -1853,7 +2163,7 @@ mod tests {
             ..my_auto(false)
         };
         let st = bus(&sf(true, MODE_HEAT, FAN_LOW, 20.0, 1), &zones, app);
-        let p = evaluate(&st, Instant::now(), Some(NOON));
+        let p = evaluate(&st, Instant::now(), at(NOON));
         let statuses: Vec<_> = p
             .writes
             .iter()

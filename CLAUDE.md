@@ -50,6 +50,8 @@ src/features.rs   timers, climate control, MyAuto, quiet night (pure: snapshot+t
 src/sim.rs        simulated control box (pure SimBox + SimLink) for --simulate
 src/probe.rs      read-only probe of a legacy XML box (--probe FILE; pure + scrub)
 src/scenes.rs     scenes (myScenes): add/edit/delete via /setScene, kept in the state file
+src/settings.rs   ductbridge's own settings (MySleep$aver, MyFan) for the web app (pure)
+src/web.rs        web app at /ductbridge/ (embedded src/web/index.html) and its login
 src/legacy.rs     legacy XML transport: XML replies → register records, register
                   writes → setSystemData/setZoneData commands, poll/command channel
 src/config.rs     defaults < config file < CLI (pure; file reader injected)
@@ -133,7 +135,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 180 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 195 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -204,7 +206,7 @@ PyPI client. Behaviour worth knowing:
 - `setAircon` accepts `{"aircons":{"ac1":…}}` and the Python client's
   `{"ac1":…}`; query parsed leniently (raw or percent-encoded). Writes merge
   over current register values; all-or-nothing; unsupported fields
-  (`aaAutoFanModeEnabled` toggles, lights, things) are rejected with
+  (lights, things) are rejected with
   `{"ack":false,"reason":…}`.
   Reply is always HTTP 200 with `ack`. `filterCleanStatus: 0` is accepted
   and only logged (the bus write is not known yet).
@@ -346,13 +348,51 @@ control must not depend on the internet).
   heat, coldest, heat target; both → stay in the current mode (unverified);
   none → keep. Every sensor zone's setpoint follows the active target. Any
   other mode, or disabling, leaves MyAuto.
-- Quiet night (`quietNightModeEnabled`): 22:00–06:00 local. Starts when on
-  and cooling (unverified trigger): saves 05 + all 03 payloads, mode vent,
-  setTemp 16 °C if MyZone 0, sensor zones 16 °C, open percent zones 100 %.
-  Written once at start (user changes overnight stick). Ends at 06:00 or
-  when disabled: restores mode/fan/setpoint/MyZone/fresh air and zones,
-  leaves on/off as is (whether the original turns the unit off is
-  unverified). Climate control and MyAuto pause while it runs.
+- Quiet night (`quietNightModeEnabled`, the app's MySleep$aver), tuned by
+  `AppState::sleep_saver` (`SleepSaverSettings`, validated on load; times
+  "HH:MM" in JSON, a bad one only resets these settings): window `start`/
+  `end` (default 22:00–06:00, may cross midnight), `nightMode` `vent`
+  (default) or `lowFan`, `coolEnough` 0.5, `tooWarm` 1.5,
+  `minSwitchMinutes` 20, `rooms` (zone number → `ignore`, `coolEnough`,
+  `tooWarm` overrides; an ignored zone neither delays the start nor
+  resumes cooling; sending `rooms` replaces the whole map). Starts in the window when on and cooling
+  (unverified trigger) once every counted open sensor zone is within its
+  `coolEnough` of its setpoint (else keeps cooling and re-checks): saves 05 + all 03
+  payloads; vent: mode vent, setTemp 16 °C if MyZone 0, sensor zones
+  16 °C, open percent zones 100 %; lowFan: fan low only. Written once at
+  start (user changes overnight stick). While running and on, an open
+  sensor zone `tooWarm` above its saved setpoint resumes cooling: the
+  saved settings are restored and running ends (enabled stays), so the
+  start rule brings the night mode back once cool enough. Both switches
+  at most once per `minSwitchMinutes` (`AppState::quiet_night_switched`,
+  local days × 1440 + minute; cleared when the night is over). Ends at the
+  window's end or when disabled: restores mode/fan/setpoint/MyZone/fresh
+  air and zones, leaves on/off as is (whether the original turns the unit
+  off is unverified). Climate control and MyAuto pause while it runs.
+- ductbridge settings API (`src/settings.rs`, for the web app): `GET
+  /ductbridge/settings` → `{"mySleepSaver":{…},"myFan":{…}}`; `GET
+  /ductbridge/setSettings?json={…}` merges the fields sent (unknown ones
+  refused, all-or-nothing, range-checked) and replies `ack` plus the
+  settings. Applied with `Handle::update_app` (no bus writes, so also in
+  listen-only mode or before Steady). Behind the web app's login.
+- Web app (`src/web.rs`, page `src/web/index.html`, embedded, no external
+  scripts): scene editor (via the open `/setScene`/`/runScene` and
+  `/ductbridge/resetScene`; "—" fields are left out so they stay
+  unchanged on run), MySleep$aver/MyFan settings, status, account. Login
+  (config `web_auth`, default on; `web_auth_file`, default
+  `/var/lib/ductbridge/web_auth.json`): first visit `POST
+  /ductbridge/setup` {user, password} (user ≤ 32, password 8–128) stores an
+  Argon2id PHC hash (0600, atomic); `POST /ductbridge/login`, `/logout`,
+  `/password` {password, newPassword} (ends other sessions). POSTs must be
+  `application/json` (no cross-site forms); cookie `ductbridge_session`
+  HttpOnly, SameSite=Strict, Path=/ductbridge, 30 days, in memory (max 32).
+  10 failed logins per 10 min → 429; 1 s delay per failure. An unreadable
+  auth file blocks setup (no re-claim); delete it to reset. `GET
+  /ductbridge/auth` → off/setup/login/ok/broken. Every other `/ductbridge/`
+  path (settings, setSettings, status, resetScene) needs the cookie; the
+  page itself is always served. `web_auth = off`: no login, warned at
+  start. The tablet API stays open (apps and HA do not log in). First-claim
+  risk on the LAN until the login is set: documented in INSTALL.md.
 - Quiet night start/end writes are tracked as a `Transition` of `Step`s
   (target + replaced value, persisted) until the box reflects each one. A
   dropped write (not pending, register still shows the replaced value) is
@@ -430,7 +470,7 @@ Each logs a line containing "unverified" when it acts.
 - Timers: setting one leaves the other running.
 - `/setMySystem` is what the app uses to rename the system.
 - MyAuto tie-break (zones too hot and too cold): stays in its current mode.
-- Quiet night start trigger (on + cooling in the window).
+- Quiet night start trigger (on + cooling in the window, zones cool enough).
 - Quiet night end: restore only vs also turning the unit off.
 - Filter reset: capture the original tablet's bus write, then implement.
 - Dry and MyFan appear in the app once `unitType` is reported. On the real

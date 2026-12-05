@@ -319,7 +319,7 @@ fn fmt_temp(wire: u8) -> String {
 /// Commands for a register write, compared with the current value.
 pub fn commands_for(w: &Record, current: Option<&Record>) -> Result<Vec<Command>, String> {
     let cur = current.map(|r| r.payload);
-    let changed = |i: usize, new: u8| cur.map_or(true, |c| c[i] != new);
+    let changed = |i: usize, new: u8| cur.is_none_or(|c| c[i] != new);
     let p = w.payload;
     let mut out = Vec::new();
     match w.register {
@@ -367,10 +367,10 @@ pub fn commands_for(w: &Record, current: Option<&Record>) -> Result<Vec<Command>
             };
             let open = p[1] & 0x80 != 0;
             let percent = p[1] & 0x7F;
-            if cur.map_or(true, |c| (c[1] & 0x80 != 0) != open) {
+            if cur.is_none_or(|c| (c[1] & 0x80 != 0) != open) {
                 out.push(zone("zoneSetting", u8::from(open).to_string()));
             }
-            if cur.map_or(true, |c| c[1] & 0x7F != percent) {
+            if cur.is_none_or(|c| c[1] & 0x7F != percent) {
                 if percent > 100 {
                     return Err(format!("zone {n} percent {percent} out of range"));
                 }

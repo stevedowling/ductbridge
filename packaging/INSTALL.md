@@ -192,10 +192,46 @@ In listen-only mode the API is read-only: `setAircon` answers
 Supported tablet-side features (run by ductbridge, settings kept in
 `/var/lib/ductbridge/state.json`): renaming the system, aircon and zones from
 the app; on/off timers; climate control (automatic MyZone); MyAuto; quiet
-night mode (22:00–06:00 by the Pi's clock: check `timedatectl` shows NTP on
-and the right time zone). The Pi has no battery-backed clock, so quiet night
+night mode, the app's MySleep$aver (by the Pi's clock: check `timedatectl`
+shows NTP on and the right time zone). Once the open rooms have cooled to
+within 0.5 °C of their setpoints inside its window (default 22:00–06:00), it
+switches to fan only (or, if set, keeps cooling on low fan); if a room gets
+1.5 °C warmer than its setpoint it resumes cooling, and switches back once
+cool, at most every 20 minutes. Rooms can have their own margins or be
+ignored at night, e.g. `"rooms":{"3":{"tooWarm":1.0},"1":{"ignore":true}}`
+(sending `rooms` replaces all room settings). Change these in the web app
+(below). The Pi has no battery-backed clock, so quiet night
 only starts once NTP has synchronised the clock; until then the log says
 "clock not synchronised". Everything else works without internet access. MyFan is run by ductbridge, as the original tablet did: switch it on in the app's options, then pick MyFan as the fan. ductbridge then sets low, medium or high from how far the open rooms are from their setpoints (the room furthest off gets priority), and logs each choice at debug level. Scenes can be added, edited, deleted and run from the app and are kept in the state file. ductbridge runs a scene's timer on its days and turns the unit off at its stop time, by the Pi's clock: like quiet night, only once NTP has synchronised it. Not supported: lights and "things".
+
+### Web app
+
+Open `http://<pi-address>:2025/ductbridge/` in a browser for what the phone
+app cannot do: add and edit scenes (with their timers), MySleep$aver and
+MyFan settings, and a status page.
+
+The first visit asks you to choose a username and password. They are stored
+on the Pi as a salted Argon2 hash in `/var/lib/ductbridge/web_auth.json`,
+readable only by the service. **Open the page and set the login as soon as
+the service runs:** until then, anyone who can reach port 2025 could set it
+first. Logins last 30 days on each browser (a restart of the service logs
+everyone out); 10 wrong passwords in 10 minutes block logins for 10 minutes.
+
+Forgotten the password? Delete the file and restart; the next visit sets up
+a new login:
+
+```bash
+sudo rm /var/lib/ductbridge/web_auth.json
+```
+```bash
+sudo systemctl restart ductbridge
+```
+
+`web_auth = off` in `/etc/ductbridge.conf` removes the login altogether
+(not recommended: anyone on the network can then change these settings;
+the log warns at every start). The page is plain HTTP, so only use it on
+your own network. The phone app and Home Assistant never log in: the
+tablet API they use is open, as on the original tablet.
 
 Temperature sensors: some models take their zone from DIP switches on the sensor and need no pairing. To replace one, set the new sensor's switches to the same zone as the old one; ductbridge plays no part. Each zone should have exactly one sensor set to it: two sensors on the same zone show as a sensor clash (`tempSensorClash`).
 

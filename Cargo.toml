@@ -1,8 +1,8 @@
 [package]
 name = "ductbridge"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.85"
 license = "MIT"
 description = "Open replacement for a ducted air-conditioning zone controller wall tablet (RS-485)"
 
@@ -18,7 +18,9 @@ name = "ductbridge-monitor"
 path = "src/bin/ductbridge-monitor.rs"
 
 [dependencies]
+argon2 = { version = "0.5", features = ["std"] }
 libc = "0.2"
+password-hash = { version = "0.5", features = ["getrandom"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serialport = { version = "4", default-features = false }

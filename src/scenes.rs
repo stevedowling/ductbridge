@@ -544,7 +544,7 @@ pub fn run(st: &BusState, id: &str, now: Instant) -> Result<Plan, String> {
     let empty = scene
         .get("aircons")
         .and_then(|a| a.get("ac1"))
-        .map_or(true, |ac| ac.as_object().map_or(true, |m| m.is_empty()));
+        .is_none_or(|ac| ac.as_object().is_none_or(|m| m.is_empty()));
     if built_in_name(id).is_some() && empty {
         return not_set_up();
     }

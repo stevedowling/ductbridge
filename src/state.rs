@@ -113,6 +113,145 @@ impl MyFanSettings {
     }
 }
 
+/// What MySleep$aver (quiet night) does overnight.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NightMode {
+    /// Fan only: mode vent, sensor zones 16 °C, open percent zones 100 %.
+    #[default]
+    Vent,
+    /// Keep cooling with the fan on low.
+    LowFan,
+}
+
+/// MySleep$aver's settings (see `features::quiet_night`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SleepSaverSettings {
+    /// Window start, local minutes after midnight ("HH:MM" in JSON).
+    #[serde(with = "hhmm")]
+    pub start: u16,
+    /// Window end (may be before `start`: the window crosses midnight).
+    #[serde(with = "hhmm")]
+    pub end: u16,
+    pub night_mode: NightMode,
+    /// Start only once every open sensor zone is within this many °C
+    /// above its setpoint.
+    pub cool_enough: f32,
+    /// Resume cooling when an open sensor zone is this many °C above the
+    /// setpoint it had before the night started.
+    pub too_warm: f32,
+    /// Minimum minutes between switching to the night mode and back.
+    pub min_switch_minutes: u16,
+    /// Per-zone overrides (zone number → settings), e.g. bedrooms with a
+    /// smaller `too_warm`, living rooms ignored at night.
+    pub rooms: BTreeMap<u8, RoomSettings>,
+}
+
+/// One zone's MySleep$aver overrides; unset margins use the defaults.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RoomSettings {
+    /// Not counted at night: neither delays the start nor resumes cooling.
+    pub ignore: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cool_enough: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub too_warm: Option<f32>,
+}
+
+impl Default for SleepSaverSettings {
+    fn default() -> Self {
+        SleepSaverSettings {
+            start: 22 * 60,
+            end: 6 * 60,
+            night_mode: NightMode::Vent,
+            cool_enough: 0.5,
+            too_warm: 1.5,
+            min_switch_minutes: 20,
+            rooms: BTreeMap::new(),
+        }
+    }
+}
+
+impl SleepSaverSettings {
+    /// Are the settings usable (ranges and order)?
+    pub fn valid(&self) -> bool {
+        let r = |v: f32, lo: f32, hi: f32| v.is_finite() && (lo..=hi).contains(&v);
+        self.start < 24 * 60
+            && self.end < 24 * 60
+            && self.start != self.end
+            && r(self.cool_enough, 0.0, 5.0)
+            && r(self.too_warm, 0.5, 5.0)
+            && self.min_switch_minutes <= 240
+            && (0..=crate::registers::MAX_ZONES).all(|n| {
+                let (c, w) = (self.cool_enough_for(n), self.too_warm_for(n));
+                r(c, 0.0, 5.0) && r(w, 0.5, 5.0) && c < w
+            })
+            && self
+                .rooms
+                .keys()
+                .all(|n| (1..=crate::registers::MAX_ZONES).contains(n))
+    }
+
+    /// Is zone `n` counted at night?
+    pub fn counts(&self, n: u8) -> bool {
+        !self.rooms.get(&n).is_some_and(|r| r.ignore)
+    }
+
+    /// Zone `n`'s cool-enough margin (its override, else the default).
+    pub fn cool_enough_for(&self, n: u8) -> f32 {
+        self.rooms
+            .get(&n)
+            .and_then(|r| r.cool_enough)
+            .unwrap_or(self.cool_enough)
+    }
+
+    /// Zone `n`'s too-warm margin (its override, else the default).
+    pub fn too_warm_for(&self, n: u8) -> f32 {
+        self.rooms
+            .get(&n)
+            .and_then(|r| r.too_warm)
+            .unwrap_or(self.too_warm)
+    }
+
+    /// Is local `minute` inside the window?
+    pub fn in_window(&self, minute: u16) -> bool {
+        if self.start < self.end {
+            (self.start..self.end).contains(&minute)
+        } else {
+            !(self.end..self.start).contains(&minute)
+        }
+    }
+}
+
+/// Minutes after midnight as "HH:MM".
+pub fn format_hhmm(m: u16) -> String {
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+/// "HH:MM" (or "H:MM") to minutes after midnight.
+pub fn parse_hhmm(s: &str) -> Option<u16> {
+    let (h, m) = s.trim().split_once(':')?;
+    let (h, m): (u16, u16) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60 && s.trim().len() <= 5).then_some(h * 60 + m)
+}
+
+mod hhmm {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(m: &u16, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&super::format_hhmm(*m))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+        // Lenient, so one bad value does not discard the whole state file:
+        // an unreadable time fails `valid()` and is reset on load.
+        let s = String::deserialize(d)?;
+        Ok(super::parse_hhmm(&s).unwrap_or(u16::MAX))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppState {
@@ -148,6 +287,11 @@ pub struct AppState {
     pub my_fan_selected: bool,
     /// MyFan's tuning.
     pub my_fan: MyFanSettings,
+    /// MySleep$aver's settings.
+    pub sleep_saver: SleepSaverSettings,
+    /// Local time (days × 1440 + minute) quiet night last switched to its
+    /// night mode or back to cooling; cleared when the night ends.
+    pub quiet_night_switched: Option<u32>,
     /// Turn the unit off at this local minute today (a scene's stop time).
     pub scene_stop: Option<u16>,
     /// Scene id → local day it last ran on its timer (once a day).
@@ -176,6 +320,8 @@ impl Default for AppState {
             my_fan_enabled: false,
             my_fan_selected: false,
             my_fan: MyFanSettings::default(),
+            sleep_saver: SleepSaverSettings::default(),
+            quiet_night_switched: None,
             scene_stop: None,
             scene_last_run: BTreeMap::new(),
         }
@@ -227,6 +373,10 @@ impl AppState {
         if !self.my_fan.valid() {
             fixed.push("MyFan settings invalid; reset to defaults".into());
             self.my_fan = MyFanSettings::default();
+        }
+        if !self.sleep_saver.valid() {
+            fixed.push("MySleep$aver settings invalid; reset to defaults".into());
+            self.sleep_saver = SleepSaverSettings::default();
         }
         if !targets_valid(self.my_auto_cool_target, self.my_auto_heat_target) {
             fixed.push(format!(
