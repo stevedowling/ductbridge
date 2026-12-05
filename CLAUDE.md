@@ -60,7 +60,7 @@ src/log.rs        levelled stderr logging; journald priorities under systemd
 src/lib.rs        module wiring + describe() for logs
 src/bin/ductbridge.rs           bus daemon (opens port, reconnects, runs bridge)
 src/bin/ductbridge-monitor.rs   listen-only bus monitor (never transmits)
-packaging/        systemd unit, example config, INSTALL.md
+packaging/        systemd unit, example config, INSTALL.md, pitest.py (on-Pi checks)
 .github/workflows/ci.yml        fmt, clippy, test, aarch64 cross-build, release on v* tag
 ```
 
@@ -502,7 +502,7 @@ MyFan (`fanSpeed=5`).
 - With the unit off (test script, everything put back afterwards): modes
   cool, heat, vent and dry; fan low, medium, high and auto; the main
   setpoint; a zone's setpoint; opening a zone. Earlier: MyZone, zone
-  percent, turning the unit off and closing zones.
+  percent and closing zones. Turning the unit on and off from the phone app.
 - Fan 5 (MyFan) is refused by the box, so ductbridge runs MyFan itself.
 - Both timers can be set at once (ductbridge's behaviour; whether the
   original tablet did the same is not known).

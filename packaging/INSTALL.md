@@ -239,6 +239,25 @@ Sensors that are paired from the tablet instead cannot be paired with ductbridge
 
 ## 8. Verify on install day
 
+`packaging/pitest.py` checks what can be checked from the Pi. On the Pi:
+
+```bash
+curl -fLO https://raw.githubusercontent.com/stevedowling/ductbridge/main/packaging/pitest.py
+```
+
+```bash
+sudo python3 pitest.py
+```
+
+That only reads: the service, what the control box reports (unit, zones,
+sensors, unit type, filter status) and the last 7 days of the log. With
+`--active` it also changes the mode, fan, main setpoint and zones and
+checks that the box reports each change back. It only runs with the unit
+off and never turns the unit on or off; it refuses while MyAuto, climate
+control, MySleep$aver or MyFan is on, and puts every setting back
+afterwards. You can watch each change happen in the phone app. It ends
+with the checks that need a person.
+
 ### Tested so far
 
 Tested on an older XML control box (firmware 6.2), with ductbridge
@@ -249,7 +268,7 @@ active and the original tablet unplugged:
 - With the unit off (test script, everything put back afterwards): modes
   cool, heat, vent and dry; fan low, medium, high and auto; the main
   setpoint; a zone's setpoint; opening a zone. Earlier: MyZone, zone
-  percent, turning the unit off and closing zones.
+  percent and closing zones. Turning the unit on and off from the phone app.
 - Fan 5 (MyFan) is refused by the box, so ductbridge runs MyFan itself.
 - Both timers can be set at once (ductbridge's behaviour; whether the
   original tablet did the same is not known).
