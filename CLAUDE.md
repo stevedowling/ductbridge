@@ -91,8 +91,10 @@ Physical (aa_interop spec; verify pins with a multimeter on each system):
 
 Bus conversation:
 
-- CB sends `Ping` about once a second; the tablet may send **one** frame in
-  the slot after each Ping, and must never transmit otherwise.
+- CB sends `Ping` repeatedly; the interval varies by box (about every
+  100 ms on the real legacy box, about once a second in the spec). The
+  tablet may send **one** frame in the slot after each Ping, and must never
+  transmit otherwise.
 - Startup: reply `getSystemData` to each Ping until the CB answers anything
   (modern CBs answer `CAN2 in use`; older ones may send XML `<request>…`).
 - Dump: `setCAN 0701000000600000000000000` (global flush). CB announces with
