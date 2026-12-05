@@ -473,7 +473,7 @@ client writes carried over). The session then goes Steady and:
   `userPercentSetting`, and `airconOnOff=0` / `zoneSetting=0|1`. Only
   `FAstatus` (fresh air; that box has none) and `filterCleanWarning=0`
   (filter reset; accepted, effect unconfirmed) still log "(unverified
-  command)". `mode` is from the spec, not yet exercised on a real box.
+  command)". `mode` (cool, heat, vent, dry) has now been seen working too.
 - Zone names stay tablet-side (state file / config); the box's are
   placeholders like "ZONE 1". The box reports `tempSensorClash` 0 where
   the original tablet showed a clash: the tablet works that out itself.
@@ -495,12 +495,36 @@ reply per `setSystemData`/`setZoneData` command echoing the new state,
 </request>` for `setCAN`, unit type 25, Ping every 150 ms. It accepts
 MyFan (`fanSpeed=5`).
 
+### Tested on the legacy box
+
+- Discovery and `getSystemData`: unit id, 8 zones with sensors, `unitType`
+  25, `activationCodeStatus` `noCode`, filter status.
+- With the unit off (test script, everything put back afterwards): modes
+  cool, heat, vent and dry; fan low, medium, high and auto; the main
+  setpoint; a zone's setpoint; opening a zone. Earlier: MyZone, zone
+  percent, turning the unit off and closing zones.
+- Fan 5 (MyFan) is refused by the box, so ductbridge runs MyFan itself.
+- Both timers can be set at once (ductbridge's behaviour; whether the
+  original tablet did the same is not known).
+- Renaming the system and a zone from the official phone app (seemed to
+  work; which request the app used was not checked in the log).
+- Filter reset command: the box accepts `setSystemData?filterCleanWarning=0`
+  (`<ack>1</ack>`) and refuses a made-up field (`<ack>0</ack>`); whether it
+  clears an active warning is not known yet.
+
+Not tested yet on a real box: scenes from the app (add, edit, run, timer,
+stop time), MySleep$aver overnight, MyAuto with rooms both too hot and too
+cold, climate control, filter reset with the warning on, fresh air (that
+box has none), MyFan's speed choices, Home Assistant, and the app over the
+VPN. Nothing has been tested on a newer (register) box.
+
 ### Verify on install day
 
 Each logs a line containing "unverified" when it acts.
 
-- Timers: setting one leaves the other running.
-- `/setMySystem` is what the app uses to rename the system.
+- Timers: whether the original tablet also kept both running.
+- `/setMySystem` is what the app uses to rename the system (renaming
+  worked from the app; the request was not checked in the log).
 - MyAuto tie-break (zones too hot and too cold): stays in its current mode.
 - Quiet night start trigger (on + cooling in the window, zones cool enough).
 - Quiet night end: restore only vs also turning the unit off.

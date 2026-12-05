@@ -239,6 +239,34 @@ Sensors that are paired from the tablet instead cannot be paired with ductbridge
 
 ## 8. Verify on install day
 
+### Tested so far
+
+Tested on an older XML control box (firmware 6.2), with ductbridge
+active and the original tablet unplugged:
+
+- Discovery and `getSystemData`: unit id, 8 zones with sensors, `unitType`
+  25, `activationCodeStatus` `noCode`, filter status.
+- With the unit off (test script, everything put back afterwards): modes
+  cool, heat, vent and dry; fan low, medium, high and auto; the main
+  setpoint; a zone's setpoint; opening a zone. Earlier: MyZone, zone
+  percent, turning the unit off and closing zones.
+- Fan 5 (MyFan) is refused by the box, so ductbridge runs MyFan itself.
+- Both timers can be set at once (ductbridge's behaviour; whether the
+  original tablet did the same is not known).
+- Renaming the system and a zone from the official phone app (seemed to
+  work; which request the app used was not checked in the log).
+- Filter reset command: the box accepts `setSystemData?filterCleanWarning=0`
+  (`<ack>1</ack>`) and refuses a made-up field (`<ack>0</ack>`); whether it
+  clears an active warning is not known yet.
+
+Not tested yet on a real box: scenes from the app (add, edit, run, timer,
+stop time), MySleep$aver overnight, MyAuto with rooms both too hot and too
+cold, climate control, filter reset with the warning on, fresh air (that
+box has none), MyFan's speed choices, Home Assistant, and the app over the
+VPN. Nothing has been tested on a newer (register) box.
+
+### Still to check
+
 These behaviours come from analysis of the app and the original tablet and
 have not been confirmed on a real system. Each logs a line containing
 "unverified" when it acts; check the journal and compare with the original
@@ -256,9 +284,8 @@ tablet where you can:
   means it does not (capture the original tablet resetting it instead).
   Register boxes get a register 01 write, older XML boxes
   `setSystemData?filterCleanWarning=0`.
-- Sensor pairing, if your sensors are paired from the tablet rather than set
-  by DIP switches: capture the original tablet pairing a sensor, so pairing
-  can be added to ductbridge.
+- Sensor pairing on a newer box: see "Newer control boxes" below. Older
+  XML boxes cannot pair sensors through ductbridge.
 - With the VPN on and Wi-Fi off, the app still finds and controls the system.
 
 ### Newer control boxes (register protocol)
