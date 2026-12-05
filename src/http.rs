@@ -69,6 +69,22 @@ pub fn parse_request(buf: &[u8]) -> Result<Option<Request>, (u16, String)> {
 }
 
 /// Handle one request: returns (status, JSON body). `getSystemData` waits
+/// Query parameters phone apps send that identify a person or device (push
+/// token, app user id, device name): masked in the debug log.
+const PRIVATE_PARAMS: [&str; 3] = ["fcmToken", "uid", "deviceName"];
+
+/// The query string with [`PRIVATE_PARAMS`] values replaced by `***`.
+pub fn redact(query: &str) -> String {
+    query
+        .split('&')
+        .map(|kv| match kv.split_once('=') {
+            Some((k, _)) if PRIVATE_PARAMS.contains(&k) => format!("{k}=***"),
+            _ => kv.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
 /// up to `ready_wait` for the bus data (e.g. just after startup).
 pub fn route(
     req: &Request,
@@ -92,9 +108,14 @@ pub fn route(
                 }
             }
         }
-        p @ ("/setAircon" | "/setMySystem" | "/setScene" | "/runScene" | "/setLightScene"
-        | "/runLightScene") => {
-            let name = &p[1..];
+        p @ ("/setAircon"
+        | "/setMySystem"
+        | "/setScene"
+        | "/runScene"
+        | "/setLightScene"
+        | "/runLightScene"
+        | "/ductbridge/resetScene") => {
+            let name = p.rsplit('/').next().unwrap_or(p);
             let now = Instant::now();
             let result = handle
                 .submit(now, |st| {
@@ -106,6 +127,7 @@ pub fn route(
                         "runScene" | "runLightScene" => {
                             crate::scenes::run_scene(&req.query, st, now)?
                         }
+                        "resetScene" => crate::scenes::reset_scene(&req.query, st)?,
                         _ => api::set_my_system(&req.query, st)?,
                     };
                     for w in &plan.writes {
@@ -167,7 +189,7 @@ fn handle_conn(mut s: TcpStream, handle: &Handle, info: &ApiInfo, ready_wait: Du
     let reply = loop {
         match parse_request(&buf) {
             Ok(Some(req)) => {
-                log_debug!("http {} {}?{}", req.method, req.path, req.query);
+                log_debug!("http {} {}?{}", req.method, req.path, redact(&req.query));
                 let reply = route(&req, handle, info, ready_wait);
                 // Logged at info so install day shows which app requests are not supported.
                 if matches!(reply.0, 404 | 405) {
@@ -272,6 +294,17 @@ mod tests {
     /// Drive an active bridge to Steady with two zones, then serve on a
     /// loopback port and talk to it over real TCP.
     #[test]
+    fn private_query_values_are_masked_in_logs() {
+        let q = "uid=abc123&fcmToken=tok:en-1&notificationVersion=V3&deviceName=Pixel%2010";
+        assert_eq!(
+            redact(q),
+            "uid=***&fcmToken=***&notificationVersion=V3&deviceName=***"
+        );
+        assert_eq!(redact(r#"json={"id":"s1"}"#), r#"json={"id":"s1"}"#);
+        assert_eq!(redact(""), "");
+    }
+
+    #[test]
     fn end_to_end_over_tcp() {
         let t = Instant::now();
         let (mut b, h) = Bridge::new(TxMode::Active, t);
@@ -356,6 +389,17 @@ mod tests {
             r#"/runLightScene?json={"id":"s1","name":"MyWelcome"}"#,
         );
         assert_eq!(d["ack"], true, "unstored built-in: no-op, {d}");
+        // Reset a built-in to its default.
+        let (_, d) = get(
+            addr,
+            r#"/setLightScene?json={"id":"s2","aircons":{"ac1":{"info":{"state":"off"}}}}"#,
+        );
+        assert_eq!(d["ack"], true, "{d}");
+        let (_, d) = get(addr, "/ductbridge/resetScene?id=s2");
+        assert_eq!(d["ack"], true, "{d}");
+        assert_eq!(d["request"], "resetScene");
+        let (_, d) = get(addr, "/getSystemData");
+        assert_eq!(d["myScenes"]["scenes"]["s2"]["aircons"], json!({}));
         let (_, d) = get(addr, r#"/runScene?json="s10001""#);
         assert_eq!(d["ack"], false);
         assert_eq!(get(addr, "/nope").0, 404);

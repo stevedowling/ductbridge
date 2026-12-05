@@ -133,7 +133,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 173 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 176 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -229,7 +229,8 @@ PyPI client. Behaviour worth knowing:
   it. Zone keys must be the canonical `z01`–`z10` (aliases like `z1`
   would write a zone twice).
 - HTTP: one 5 s deadline for the whole request head; 16 KiB cap checked on
-  complete heads too.
+  complete heads too. The debug log masks `fcmToken`, `uid` and
+  `deviceName` query values (the app sends them with `getSystemData`).
 
 ## Tablet-side features
 
@@ -283,11 +284,25 @@ control must not depend on the internet).
   is stored as `freshAirStatus`. Stored as sent (unknown fields, `lights`,
   `canMessages` etc. kept) and reported in `getSystemData.myScenes` with
   `scenesOrder`. Built-ins `s0`–`s4` (MyUndo, MyWelcome, MyGoodbye, MyEco,
-  MySunset) are never created up front (a real tablet listed only the
-  user's; the app always draws MyWelcome/MyGoodbye itself): saving one
-  creates it from what the app sends under its own name; running an unstored
-  one is a no-op (info); deleting or renaming one is refused. No MyUndo
-  snapshot is taken before runs. Observed shape: `startTime`/`airconStopTime` minutes after
+  MySunset) are kept in `scenes` but never in `scenesOrder` (removed on
+  load too): the app draws them itself, can only edit a scene through its
+  list entry, and showed a listed one twice; built-ins were never editable
+  from the phone. s1–s4 always exist at their defaults (empty `aircons`,
+  `lights`, `monitors`; added on load too); s0 only once a scene has run.
+  The original only switched light groups with s1/s2/s4, so a built-in with
+  no aircon settings runs as a no-op (info). `GET
+  /ductbridge/resetScene?id=sN` puts a built-in back to its default (s0 is
+  cleared); custom scenes are deleted with an empty name. Built-ins do not
+  count towards the 32-scene limit. Saving `s0` is refused (MyUndo is
+  ductbridge's own snapshot). Saving one of s1–s4 keeps its own
+  name and takes only `aircons`, `lights`, `things`, `monitors`, `sonos`,
+  `canMessages` (each sent one replaces the stored value whole, others are
+  kept; `s4` also `timerEnabled`/`myTimeEnabled`); deleting or renaming one
+  is refused. MyUndo: before running any other scene, the current aircon
+  state (what the box reports; on/off, mode incl. myauto, fan, setpoint,
+  MyZone, fresh air, each zone's open/percent/setpoint) is saved into `s0`,
+  so running `s0` restores it. The app runs scenes with
+  `runLightScene?json={"canMessages":"","id":"s1","name":"MyWelcome"}`. Observed shape: `startTime`/`airconStopTime` minutes after
   midnight, `activeDays` bitmask with bit 0 = Sunday.
   Running (`scenes::run`: `GET /runScene?json="id"`, `runNow: true` in
   `setScene`, or the timer) applies `aircons.ac1` through `set_aircon`
