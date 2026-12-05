@@ -197,7 +197,9 @@ shows NTP on and the right time zone). Once the open rooms have cooled to
 within 0.5 °C of their setpoints inside its window (default 22:00–06:00), it
 switches to fan only (or, if set, keeps cooling on low fan); if a room gets
 1.5 °C warmer than its setpoint it resumes cooling, and switches back once
-cool, at most every 20 minutes. Change these with
+cool, at most every 20 minutes. Rooms can have their own margins or be
+ignored at night, e.g. `"rooms":{"3":{"tooWarm":1.0},"1":{"ignore":true}}`
+(sending `rooms` replaces all room settings). Change these with
 `/ductbridge/setSettings` (for example
 `curl -g 'http://localhost:2025/ductbridge/setSettings?json={"mySleepSaver":{"start":"23:30","nightMode":"lowFan"}}'`;
 `/ductbridge/settings` shows them all). The Pi has no battery-backed clock, so quiet night

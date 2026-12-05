@@ -143,6 +143,21 @@ pub struct SleepSaverSettings {
     pub too_warm: f32,
     /// Minimum minutes between switching to the night mode and back.
     pub min_switch_minutes: u16,
+    /// Per-zone overrides (zone number → settings), e.g. bedrooms with a
+    /// smaller `too_warm`, living rooms ignored at night.
+    pub rooms: BTreeMap<u8, RoomSettings>,
+}
+
+/// One zone's MySleep$aver overrides; unset margins use the defaults.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RoomSettings {
+    /// Not counted at night: neither delays the start nor resumes cooling.
+    pub ignore: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cool_enough: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub too_warm: Option<f32>,
 }
 
 impl Default for SleepSaverSettings {
@@ -154,6 +169,7 @@ impl Default for SleepSaverSettings {
             cool_enough: 0.5,
             too_warm: 1.5,
             min_switch_minutes: 20,
+            rooms: BTreeMap::new(),
         }
     }
 }
@@ -167,8 +183,36 @@ impl SleepSaverSettings {
             && self.start != self.end
             && r(self.cool_enough, 0.0, 5.0)
             && r(self.too_warm, 0.5, 5.0)
-            && self.cool_enough < self.too_warm
             && self.min_switch_minutes <= 240
+            && (0..=crate::registers::MAX_ZONES).all(|n| {
+                let (c, w) = (self.cool_enough_for(n), self.too_warm_for(n));
+                r(c, 0.0, 5.0) && r(w, 0.5, 5.0) && c < w
+            })
+            && self
+                .rooms
+                .keys()
+                .all(|n| (1..=crate::registers::MAX_ZONES).contains(n))
+    }
+
+    /// Is zone `n` counted at night?
+    pub fn counts(&self, n: u8) -> bool {
+        !self.rooms.get(&n).is_some_and(|r| r.ignore)
+    }
+
+    /// Zone `n`'s cool-enough margin (its override, else the default).
+    pub fn cool_enough_for(&self, n: u8) -> f32 {
+        self.rooms
+            .get(&n)
+            .and_then(|r| r.cool_enough)
+            .unwrap_or(self.cool_enough)
+    }
+
+    /// Zone `n`'s too-warm margin (its override, else the default).
+    pub fn too_warm_for(&self, n: u8) -> f32 {
+        self.rooms
+            .get(&n)
+            .and_then(|r| r.too_warm)
+            .unwrap_or(self.too_warm)
     }
 
     /// Is local `minute` inside the window?

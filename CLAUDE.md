@@ -134,7 +134,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 188 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 190 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -352,9 +352,11 @@ control must not depend on the internet).
   "HH:MM" in JSON, a bad one only resets these settings): window `start`/
   `end` (default 22:00–06:00, may cross midnight), `nightMode` `vent`
   (default) or `lowFan`, `coolEnough` 0.5, `tooWarm` 1.5,
-  `minSwitchMinutes` 20. Starts in the window when on and cooling
-  (unverified trigger) once every open sensor zone is within `coolEnough`
-  of its setpoint (else keeps cooling and re-checks): saves 05 + all 03
+  `minSwitchMinutes` 20, `rooms` (zone number → `ignore`, `coolEnough`,
+  `tooWarm` overrides; an ignored zone neither delays the start nor
+  resumes cooling; sending `rooms` replaces the whole map). Starts in the window when on and cooling
+  (unverified trigger) once every counted open sensor zone is within its
+  `coolEnough` of its setpoint (else keeps cooling and re-checks): saves 05 + all 03
   payloads; vent: mode vent, setTemp 16 °C if MyZone 0, sensor zones
   16 °C, open percent zones 100 %; lowFan: fan low only. Written once at
   start (user changes overnight stick). While running and on, an open

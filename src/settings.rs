@@ -50,10 +50,20 @@ pub fn set(query: &str, app: &AppState) -> Result<(AppState, Vec<String>), Strin
                         }
                     }
                 }
+                if let Some(rooms) = val.get("rooms").and_then(Value::as_object) {
+                    for (n, r) in rooms {
+                        for f in r.as_object().into_iter().flat_map(|o| o.keys()) {
+                            if !["ignore", "coolEnough", "tooWarm"].contains(&f.as_str()) {
+                                return Err(format!("unknown field mySleepSaver.rooms.{n}.{f}"));
+                            }
+                        }
+                    }
+                }
                 let s = merge(&app.sleep_saver, val, k)?;
                 if !s.valid() {
                     return Err("mySleepSaver out of range: start and end must differ; \
-                         coolEnough 0–5 °C, below tooWarm 0.5–5 °C; minSwitchMinutes ≤ 240"
+                         coolEnough 0–5 °C, below tooWarm 0.5–5 °C (also per room); \
+                         rooms 1–10; minSwitchMinutes ≤ 240"
                         .into());
                 }
                 new.sleep_saver = s;
@@ -125,6 +135,27 @@ mod tests {
     }
 
     #[test]
+    fn room_overrides_replace_the_map_and_round_trip() {
+        let (new, _) = set(
+            &q(r#"{"mySleepSaver":{"rooms":{"3":{"tooWarm":1.0},"1":{"ignore":true}}}}"#),
+            &AppState::default(),
+        )
+        .unwrap();
+        let c = &new.sleep_saver;
+        assert_eq!(c.too_warm_for(3), 1.0);
+        assert_eq!(c.too_warm_for(2), 1.5);
+        assert_eq!(c.cool_enough_for(3), 0.5);
+        assert!(!c.counts(1) && c.counts(3));
+        let v = get(&new);
+        assert_eq!(
+            v["mySleepSaver"]["rooms"]["3"],
+            json!({"ignore": false, "tooWarm": 1.0})
+        );
+        let (new, _) = set(&q(r#"{"mySleepSaver":{"rooms":{}}}"#), &new).unwrap();
+        assert!(new.sleep_saver.rooms.is_empty());
+    }
+
+    #[test]
     fn refuses_bad_input_as_a_whole() {
         let app = AppState::default();
         for (json, why) in [
@@ -137,6 +168,23 @@ mod tests {
             ),
             (r#"{"mySleepSaver":{"nightMode":"off"}}"#, "mySleepSaver"),
             (r#"{"mySleepSaver":{"bogus":1}}"#, "unknown field"),
+            (
+                r#"{"mySleepSaver":{"rooms":{"11":{"ignore":true}}}}"#,
+                "out of range",
+            ),
+            (
+                r#"{"mySleepSaver":{"rooms":{"3":{"tooWarm":0.4}}}}"#,
+                "out of range",
+            ),
+            (
+                r#"{"mySleepSaver":{"rooms":{"3":{"coolEnough":2}}}}"#,
+                "out of range",
+            ),
+            (r#"{"mySleepSaver":{"rooms":{"x":{}}}}"#, "mySleepSaver"),
+            (
+                r#"{"mySleepSaver":{"rooms":{"3":{"hot":1}}}}"#,
+                "mySleepSaver",
+            ),
             (r#"{"myFan":{"lowMax":80}}"#, "out of range"),
             (
                 r#"{"myFan":{"band":1.5},"other":{}}"#,

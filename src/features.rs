@@ -404,16 +404,22 @@ fn switch_allowed(app: &AppState, now: Option<u32>) -> bool {
     }
 }
 
-/// The open sensor zones too far above `set` (setpoint on the wire for each
-/// zone) by `margin` °C or more, as "zN m/set" for the log.
-fn warm_zones(zs: &[Zone], set: impl Fn(&Zone) -> Option<(bool, u8)>, margin: f32) -> Vec<String> {
+/// The open sensor zones counted at night that are `margin(zone)` °C or
+/// more above `set` (open and setpoint on the wire for each zone), as
+/// "zN m/set" for the log.
+fn warm_zones(
+    zs: &[Zone],
+    cfg: &crate::state::SleepSaverSettings,
+    set: impl Fn(&Zone) -> Option<(bool, u8)>,
+    margin: impl Fn(u8) -> f32,
+) -> Vec<String> {
     zs.iter()
-        .filter(|z| z.has_sensor)
+        .filter(|z| z.has_sensor && cfg.counts(z.n))
         .filter_map(|z| {
             let (open, s) = set(z)?;
             let m = z.measured?;
             let s = s as f32 / 2.0;
-            (open && m >= s + margin).then(|| format!("z{} {m:.1}/{s:.1} °C", z.n))
+            (open && m >= s + margin(z.n)).then(|| format!("z{} {m:.1}/{s:.1} °C", z.n))
         })
         .collect()
 }
@@ -497,11 +503,12 @@ fn quiet_night(
         let saved = saved.unwrap_or_default();
         let warm = warm_zones(
             &zs,
+            &cfg,
             |z| {
                 let (_, sp) = saved.iter().find(|(n, _)| *n == z.n)?;
                 Some((sp[1] & 0x80 != 0, sp[3]))
             },
-            cfg.too_warm,
+            |n| cfg.too_warm_for(n),
         );
         if !warm.is_empty() {
             quiet_night_restore(v, app, p, &[], &mut steps, plan);
@@ -522,7 +529,12 @@ fn quiet_night(
         // which is "cool" on the bus). Exact trigger unverified.
         let zs = zones(v);
         // Temperatures come in tenths: "within 0.5" means warm from 0.6 up.
-        let warm = warm_zones(&zs, |z| Some((z.open(), z.p[3])), cfg.cool_enough + 0.05);
+        let warm = warm_zones(
+            &zs,
+            &cfg,
+            |z| Some((z.open(), z.p[3])),
+            |n| cfg.cool_enough_for(n) + 0.05,
+        );
         if !warm.is_empty() {
             return; // keep cooling until the zones are close enough
         }
@@ -1468,6 +1480,66 @@ mod tests {
         let st = night(app, &night_zones(), &s(true, MODE_VENT, 16.0, 0));
         let p = evaluate(&st, Instant::now(), at(QUIET_END));
         assert_eq!(p.app.unwrap().quiet_night_switched, None);
+    }
+
+    #[test]
+    fn quiet_night_room_overrides() {
+        use crate::state::RoomSettings;
+        // Zone 1 (living room) ignored, zone 2 (bedroom) resumes at 1.0 °C.
+        let rooms = |c: &mut crate::state::SleepSaverSettings| {
+            c.rooms.insert(
+                1,
+                RoomSettings {
+                    ignore: true,
+                    ..Default::default()
+                },
+            );
+            c.rooms.insert(
+                2,
+                RoomSettings {
+                    too_warm: Some(1.0),
+                    ..Default::default()
+                },
+            );
+        };
+        let app = quiet_with(rooms);
+        // The warm living room does not delay the start.
+        let zones = [
+            z(1, true, 100, true, 23.0, Some(26.0)),
+            z(2, true, 100, true, 23.0, Some(23.2)),
+        ];
+        let st = bus(&s(true, MODE_COOL, 23.0, 0), &zones, app.clone());
+        let p = evaluate(&st, Instant::now(), at(QUIET_START));
+        let mut started = p.app.unwrap();
+        assert!(started.quiet_night_running);
+        started.quiet_night_transition = None;
+        // Overnight: bedroom 1.0 °C over its 23 °C → cooling resumes.
+        let night = |m4: f32| {
+            [
+                z(1, true, 100, true, 16.0, Some(27.0)),
+                z(2, true, 100, true, 16.0, Some(m4)),
+            ]
+        };
+        let st = BusState {
+            app: started.clone(),
+            ..bus(&s(true, MODE_VENT, 16.0, 0), &night(23.9), app.clone())
+        };
+        let p = evaluate(&st, Instant::now(), at(QUIET_START + 30));
+        assert!(
+            p.app.map_or(true, |a| a.quiet_night_running),
+            "0.9 over: stays"
+        );
+        let st = BusState {
+            app: started,
+            ..bus(&s(true, MODE_VENT, 16.0, 0), &night(24.0), app)
+        };
+        let p = evaluate(&st, Instant::now(), at(QUIET_START + 30));
+        assert!(!p.app.unwrap().quiet_night_running);
+        assert!(
+            p.log.iter().any(|l| l.contains("z2 24.0/23.0")),
+            "{:?}",
+            p.log
+        );
     }
 
     #[test]
