@@ -351,7 +351,6 @@ impl Handle {
         (st.app_version, st.app.clone())
     }
 
-    /// Replace the tablet-side state (at startup, from the state file).
     /// Set the local time (the daemon, every second).
     pub fn set_local(&self, local: Option<crate::features::Local>) {
         lock(&self.state).local = local;
@@ -363,10 +362,30 @@ impl Handle {
         lock(&self.state).offered = offered;
     }
 
+    /// Replace the tablet-side state (at startup, from the state file).
     pub fn set_app(&self, app: AppState) {
         let mut st = lock(&self.state);
         st.app = app;
         st.app_version += 1;
+    }
+
+    /// Change tablet-side settings only (no bus writes), under the state
+    /// lock; unlike [`Handle::submit`] also in listen-only mode and before
+    /// the session is Steady. Log lines are logged at info.
+    pub fn update_app<F>(&self, f: F) -> Result<(), String>
+    where
+        F: FnOnce(&AppState) -> Result<(AppState, Vec<String>), String>,
+    {
+        let mut st = lock(&self.state);
+        let (app, log) = f(&st.app)?;
+        if app != st.app {
+            st.app = app;
+            st.app_version += 1;
+        }
+        for line in log {
+            log_info!("{line}");
+        }
+        Ok(())
     }
 
     /// Compute a plan from the current state and apply it, all under one

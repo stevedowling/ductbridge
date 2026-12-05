@@ -141,6 +141,16 @@ pub fn route(
             }
             (200, api::ack(name, &result).to_string())
         }
+        "/ductbridge/settings" => (200, crate::settings::get(&handle.app().1).to_string()),
+        "/ductbridge/setSettings" => {
+            let r = handle.update_app(|app| crate::settings::set(&req.query, app));
+            if let Err(e) = &r {
+                log_warn!("setSettings refused: {e}");
+            }
+            let mut body = api::ack("setSettings", &r);
+            body["settings"] = crate::settings::get(&handle.app().1);
+            (200, body.to_string())
+        }
         "/ductbridge/status" => {
             let st = handle.snapshot();
             let body = json!({
@@ -407,6 +417,21 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(s["transport"], "register");
         assert_eq!(s["version"], env!("CARGO_PKG_VERSION"));
+        // ductbridge's own settings.
+        let (_, d) = get(addr, "/ductbridge/settings");
+        assert_eq!(d["mySleepSaver"]["start"], "22:00", "{d}");
+        let (_, d) = get(
+            addr,
+            r#"/ductbridge/setSettings?json={"mySleepSaver":{"end":"07:15"}}"#,
+        );
+        assert_eq!(d["ack"], true, "{d}");
+        assert_eq!(d["settings"]["mySleepSaver"]["end"], "07:15");
+        let (_, d) = get(
+            addr,
+            r#"/ductbridge/setSettings?json={"mySleepSaver":{"end":"7pm"}}"#,
+        );
+        assert_eq!(d["ack"], false, "{d}");
+        assert_eq!(d["settings"]["mySleepSaver"]["end"], "07:15", "unchanged");
     }
 
     #[test]

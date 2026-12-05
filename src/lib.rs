@@ -24,6 +24,7 @@ pub mod record;
 pub mod registers;
 pub mod scenes;
 pub mod session;
+pub mod settings;
 pub mod sim;
 pub mod state;
 

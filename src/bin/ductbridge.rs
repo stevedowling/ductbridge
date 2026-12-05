@@ -108,7 +108,7 @@ fn controller(handle: Handle, state_file: Option<PathBuf>) {
             }
             report(
                 "features",
-                handle.submit(now, |st| Ok(features::evaluate(st, now, minute))),
+                handle.submit(now, |st| Ok(features::evaluate(st, now, local))),
             );
             report(
                 "scenes",

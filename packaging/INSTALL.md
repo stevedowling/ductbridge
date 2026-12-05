@@ -192,8 +192,15 @@ In listen-only mode the API is read-only: `setAircon` answers
 Supported tablet-side features (run by ductbridge, settings kept in
 `/var/lib/ductbridge/state.json`): renaming the system, aircon and zones from
 the app; on/off timers; climate control (automatic MyZone); MyAuto; quiet
-night mode (22:00–06:00 by the Pi's clock: check `timedatectl` shows NTP on
-and the right time zone). The Pi has no battery-backed clock, so quiet night
+night mode, the app's MySleep$aver (by the Pi's clock: check `timedatectl`
+shows NTP on and the right time zone). Once the open rooms have cooled to
+within 0.5 °C of their setpoints inside its window (default 22:00–06:00), it
+switches to fan only (or, if set, keeps cooling on low fan); if a room gets
+1.5 °C warmer than its setpoint it resumes cooling, and switches back once
+cool, at most every 20 minutes. Change these with
+`/ductbridge/setSettings` (for example
+`curl -g 'http://localhost:2025/ductbridge/setSettings?json={"mySleepSaver":{"start":"23:30","nightMode":"lowFan"}}'`;
+`/ductbridge/settings` shows them all). The Pi has no battery-backed clock, so quiet night
 only starts once NTP has synchronised the clock; until then the log says
 "clock not synchronised". Everything else works without internet access. MyFan is run by ductbridge, as the original tablet did: switch it on in the app's options, then pick MyFan as the fan. ductbridge then sets low, medium or high from how far the open rooms are from their setpoints (the room furthest off gets priority), and logs each choice at debug level. Scenes can be added, edited, deleted and run from the app and are kept in the state file. ductbridge runs a scene's timer on its days and turns the unit off at its stop time, by the Pi's clock: like quiet night, only once NTP has synchronised it. Not supported: lights and "things".
 
