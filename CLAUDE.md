@@ -293,7 +293,8 @@ control must not depend on the internet).
   no aircon settings runs as a no-op (info). `GET
   /ductbridge/resetScene?id=sN` puts a built-in back to its default (s0 is
   cleared); custom scenes are deleted with an empty name. Built-ins do not
-  count towards the 32-scene limit. Saving one keeps its own
+  count towards the 32-scene limit. Saving `s0` is refused (MyUndo is
+  ductbridge's own snapshot). Saving one of s1–s4 keeps its own
   name and takes only `aircons`, `lights`, `things`, `monitors`, `sonos`,
   `canMessages` (each sent one replaces the stored value whole, others are
   kept; `s4` also `timerEnabled`/`myTimeEnabled`); deleting or renaming one

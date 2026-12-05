@@ -292,6 +292,10 @@ pub fn set_scene(query: &str, st: &BusState, now: Instant) -> Result<Plan, Strin
 
     let name = fields.get("name");
     let built_in = built_in_name(&id);
+    // MyUndo is ductbridge's own snapshot, taken before each run.
+    if id == UNDO {
+        return Err("MyUndo (s0) is set automatically and cannot be saved".into());
+    }
     if let Some(default) = built_in {
         match name.and_then(Value::as_str) {
             Some("") => return Err(format!("built-in scene {id} ({default}) cannot be deleted")),
@@ -1031,6 +1035,13 @@ mod tests {
 
     #[test]
     fn running_a_scene_saves_my_undo_first() {
+        // MyUndo cannot be saved from outside.
+        let e = set(
+            &ready(),
+            r#"{"id":"s0","aircons":{"ac1":{"info":{"state":"on"}}}}"#,
+        )
+        .unwrap_err();
+        assert!(e.contains("cannot be saved"), "{e}");
         let t = Instant::now();
         let s = with_scene(local(400, 1, 100));
         let p = run(&s, "s10001", t).unwrap();
