@@ -858,7 +858,7 @@ pub fn ack(request: &str, result: &Result<(), String>) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::bridge::{Bridge, TxMode};
     use crate::frame::encode;

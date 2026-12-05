@@ -99,8 +99,8 @@ pub fn route(
                 .submit(now, |st| {
                     let plan = match name {
                         "setAircon" => api::set_aircon(&req.query, st, now)?,
-                        "setScene" => crate::scenes::set_scene(&req.query, st)?,
-                        "runScene" => crate::scenes::run_scene(&req.query, st)?,
+                        "setScene" => crate::scenes::set_scene(&req.query, st, now)?,
+                        "runScene" => crate::scenes::run_scene(&req.query, st, now)?,
                         _ => api::set_my_system(&req.query, st)?,
                     };
                     for w in &plan.writes {
@@ -326,7 +326,7 @@ mod tests {
         assert_eq!(out, encode("setCAN 0701abcde0500020330000100"));
 
         assert_eq!(get(addr, "/setLights?json={}").1["ack"], false);
-        // Scenes: added from an app, listed in getSystemData; not run yet.
+        // Scenes: added from an app, listed in getSystemData.
         let (_, d) = get(
             addr,
             r#"/setScene?json={"id":"s10001","name":"Morning","startTime":390}"#,

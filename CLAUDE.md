@@ -133,7 +133,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 165 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 170 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -275,12 +275,24 @@ control must not depend on the internet).
   adds or updates a scene by `id` (`s` + letters/digits, ≤ 16), merging the
   fields sent over the stored ones (a new scene needs a name; names as other
   names, ≤ 32); `name: ""` deletes it; at most 32 scenes, 8 KiB each.
-  Stored as sent (aircons, timer, days, stop time, unused fields) and
-  reported in `getSystemData.myScenes` with `scenesOrder`. **Not run yet:**
-  `runScene` is refused (`ack:false`), `runNow` and timers are ignored and
-  logged. No built-in scenes are created (a real tablet listed only the
-  user's). Observed shape: `startTime`/`airconStopTime` minutes after
+  Stored as sent and reported in `getSystemData.myScenes` with
+  `scenesOrder`. No built-in scenes are created (a real tablet listed only
+  the user's). Observed shape: `startTime`/`airconStopTime` minutes after
   midnight, `activeDays` bitmask with bit 0 = Sunday.
+  Running (`scenes::run`: `GET /runScene?json="id"`, `runNow: true` in
+  `setScene`, or the timer) applies `aircons.ac1` through `set_aircon`
+  (same validation, all-or-nothing), keeping only state/mode/fan/setTemp/
+  myZone/freshAirStatus and zone state/value/setTemp, and leaving out what
+  the system cannot take (MyZone or zone setpoint on a sensorless zone,
+  zones it lacks, fresh air "none"; logged). `airconStopTimeEnabled` sets
+  `AppState::scene_stop` if the stop time is later the same day (else
+  logged, unverified). `scenes::tick` (controller, every evaluation, via
+  `BusState::local`, which the daemon sets each second and is `None`
+  while the clock is unsynchronised): the stop turns the unit off within 5
+  min of its minute (missed → cleared); a scene with `timerEnabled` runs on
+  a day in `activeDays` within 5 min after `startTime`, once a day
+  (`AppState::scene_last_run`), one scene per evaluation. Lights, things,
+  Sonos etc. are stored, never acted on.
 - Timers: `countDownToOn/Off` minutes (int or numeric string, ≤ 720); at 0
   turn on/off. Setting one does not clear the other (unverified).
 - Climate control (`climateControlModeEnabled`): when on, cool/heat, not
@@ -384,6 +396,9 @@ Each logs a line containing "unverified" when it acts.
 - Filter reset: capture the original tablet's bus write, then implement.
 - Dry and MyFan appear in the app once `unitType` is reported; legacy
   `mode=5` and `fanSpeed=5` are applied and reported back by the box.
+- Scenes: the app's add/edit/run requests are `setScene`/`runScene` as
+  implemented; a scene timer starts it on its days; the stop time turns the
+  unit off; a manual run after the stop time does not stop it the next day.
 
 ## Next: milestone 4 — install
 

@@ -4,8 +4,19 @@
 //!
 //! Scenes are stored as the app sends them (the aircon settings, timers,
 //! days, and any fields ductbridge does not use) and listed in
-//! `scenesOrder`. Running a scene, and its timer, are not implemented yet:
-//! `runScene` is refused and `runNow` is ignored, with a log line.
+//! `scenesOrder`.
+//!
+//! Running a scene ([`run`]: `runScene`, `runNow`, or its timer) applies its
+//! aircon and zone settings through the same validation as `setAircon`.
+//! Settings the system cannot take are left out rather than failing the
+//! whole scene (MyZone or a zone setpoint on a zone without a sensor, zones
+//! it does not have, fresh air "none"). With `airconStopTimeEnabled`, the
+//! unit is turned off at `airconStopTime` if that is later the same day
+//! (unverified: whether the original also stops a scene run after its stop
+//! time, the next day). [`tick`] runs scenes on their timers: `timerEnabled`,
+//! on a day in `activeDays`, within 5 minutes after `startTime`, once a
+//! day, and only while the clock is synchronised. Lights, things, Sonos and
+//! the like are stored but never acted on.
 //!
 //! Shapes follow observed behaviour of the original tablet: scenes keyed by
 //! id (e.g. `s10001`), each with `id`, `name`, `summary`, `aircons`,
@@ -17,7 +28,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use std::time::Instant;
+
 use crate::bridge::{BusState, Plan};
+use crate::registers::ZoneState;
 use crate::state::sanitize_name;
 
 /// Most scenes kept.
@@ -71,7 +85,7 @@ fn id_valid(id: &str) -> bool {
 
 /// `GET /setScene?json={scene}`: add or update a scene by `id`, merging the
 /// fields sent over the stored ones; `name: ""` deletes it.
-pub fn set_scene(query: &str, st: &BusState) -> Result<Plan, String> {
+pub fn set_scene(query: &str, st: &BusState, now: Instant) -> Result<Plan, String> {
     let req = crate::api::json_param(query)?;
     let fields = req.as_object().ok_or("scene must be a JSON object")?;
     let id = fields
@@ -137,43 +151,267 @@ pub fn set_scene(query: &str, st: &BusState) -> Result<Plan, String> {
         "scene {id} {}",
         if new { "added" } else { "updated" }
     ));
-    if fields.get("runNow").and_then(Value::as_bool) == Some(true) {
-        log.push(format!(
-            "scene {id}: runNow ignored (running scenes is not supported yet)"
-        ));
-    }
-    if value.get("timerEnabled").and_then(Value::as_bool) == Some(true) {
-        log.push(format!(
-            "scene {id}: timer stored but not run (scene timers are not supported yet)"
-        ));
-    }
-    Ok(Plan {
+    let plan = Plan {
         app: Some(app),
         log,
         ..Plan::default()
-    })
+    };
+    if fields.get("runNow").and_then(Value::as_bool) == Some(true) {
+        // Run the scene as just saved.
+        let mut saved = st.clone();
+        saved.app = plan.app.clone().expect("set above");
+        let mut ran = run(&saved, &id, now)?;
+        let mut log = plan.log;
+        log.append(&mut ran.log);
+        ran.log = log;
+        if ran.app.is_none() {
+            ran.app = plan.app;
+        }
+        return Ok(ran);
+    }
+    Ok(plan)
 }
 
-/// `GET /runScene?json="<id>"`: not supported yet.
-pub fn run_scene(query: &str, st: &BusState) -> Result<Plan, String> {
+/// `GET /runScene?json="<id>"` (the id quoted, possibly escaped).
+pub fn run_scene(query: &str, st: &BusState, now: Instant) -> Result<Plan, String> {
     let id = crate::api::query_param(query, "json")
         .unwrap_or_default()
         .replace(['"', '\\'], "");
-    let id = id.trim();
-    if !st.app.scenes.scenes.contains_key(id) {
-        return Err(format!("no scene {id:?}"));
+    run(st, id.trim(), now)
+}
+
+/// Does zone `n` exist and have a temperature sensor, per the box?
+fn zone_info(st: &BusState, n: u8) -> Option<bool> {
+    let (t, u) = st.unit?;
+    let r = st.registers.get(&(t, u, ZoneState::REG, n))?;
+    Some(ZoneState::decode(r).ok()?.sensor_type > 0)
+}
+
+/// The `setAircon` request for a scene's aircon settings: only the fields
+/// that change the system, and none the system cannot take.
+fn scene_request(st: &BusState, scene: &Value) -> Result<(Value, Vec<String>), String> {
+    let ac = scene
+        .get("aircons")
+        .and_then(|a| a.get("ac1"))
+        .ok_or("scene has no aircon settings")?;
+    let mut skipped = Vec::new();
+    let mut info = Map::new();
+    if let Some(i) = ac.get("info").and_then(Value::as_object) {
+        for k in [
+            "state",
+            "mode",
+            "fan",
+            "setTemp",
+            "myZone",
+            "freshAirStatus",
+        ] {
+            let Some(v) = i.get(k) else { continue };
+            match k {
+                "freshAirStatus" if v == "none" => continue,
+                "myZone" => {
+                    let n = v.as_u64().unwrap_or(0) as u8;
+                    if n > 0 && zone_info(st, n) != Some(true) {
+                        skipped.push(format!("MyZone {n} (no sensor)"));
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            info.insert(k.to_string(), v.clone());
+        }
     }
-    Err("running scenes is not supported yet".into())
+    let mut zones = Map::new();
+    if let Some(zs) = ac.get("zones").and_then(Value::as_object) {
+        for (key, z) in zs {
+            let Some(n) = key.strip_prefix('z').and_then(|n| n.parse::<u8>().ok()) else {
+                continue;
+            };
+            let Some(sensor) = zone_info(st, n) else {
+                skipped.push(format!("zone {n} (not on this system)"));
+                continue;
+            };
+            let mut out = Map::new();
+            for k in ["state", "value", "setTemp"] {
+                let Some(v) = z.get(k) else { continue };
+                if k == "setTemp" && !sensor {
+                    continue;
+                }
+                out.insert(k.to_string(), v.clone());
+            }
+            if !out.is_empty() {
+                zones.insert(format!("z{n:02}"), Value::Object(out));
+            }
+        }
+    }
+    let mut ac1 = Map::new();
+    if !info.is_empty() {
+        ac1.insert("info".into(), Value::Object(info));
+    }
+    if !zones.is_empty() {
+        ac1.insert("zones".into(), Value::Object(zones));
+    }
+    if ac1.is_empty() {
+        return Err("scene has no aircon settings ductbridge can apply".into());
+    }
+    Ok((serde_json::json!({ "ac1": ac1 }), skipped))
+}
+
+/// Run a scene now: apply its aircon settings, and schedule its stop time.
+pub fn run(st: &BusState, id: &str, now: Instant) -> Result<Plan, String> {
+    let scene = st
+        .app
+        .scenes
+        .scenes
+        .get(id)
+        .ok_or_else(|| format!("no scene {id:?}"))?
+        .clone();
+    let (req, skipped) = scene_request(st, &scene)?;
+    let mut plan = crate::api::set_aircon(&format!("json={req}"), st, now)?;
+    let name = scene.get("name").and_then(Value::as_str).unwrap_or(id);
+    plan.log.push(format!("scene {id} ({name}) run"));
+    if !skipped.is_empty() {
+        plan.log.push(format!(
+            "scene {id}: left out what this system cannot take: {}",
+            skipped.join(", ")
+        ));
+    }
+    let mut app = plan.app.take().unwrap_or_else(|| st.app.clone());
+    if scene.get("airconStopTimeEnabled").and_then(Value::as_bool) == Some(true) {
+        let stop = scene
+            .get("airconStopTime")
+            .and_then(Value::as_u64)
+            .filter(|&m| m < 24 * 60)
+            .map(|m| m as u16);
+        match (stop, st.local) {
+            (Some(stop), Some(l)) if stop > l.minute => {
+                app.scene_stop = Some(stop);
+                plan.log.push(format!(
+                    "scene {id}: unit off at {:02}:{:02}",
+                    stop / 60,
+                    stop % 60
+                ));
+            }
+            (Some(stop), Some(_)) => plan.log.push(format!(
+                "scene {id}: stop time {:02}:{:02} already passed today; not scheduled (unverified)",
+                stop / 60,
+                stop % 60
+            )),
+            (Some(_), None) => plan
+                .log
+                .push(format!("scene {id}: stop time not scheduled (clock not synchronised)")),
+            (None, _) => {}
+        }
+    }
+    plan.app = Some(app);
+    Ok(plan)
+}
+
+/// How long after its start time a scene may still start (the controller
+/// evaluates every 30 s; this covers a short outage).
+const START_WINDOW: u16 = 5;
+
+/// Scene timers and the scheduled stop, for the controller to run every
+/// evaluation. Uses `st.local`; does nothing while the clock is unknown.
+pub fn tick(st: &BusState, now: Instant) -> Plan {
+    let Some(l) = st.local else {
+        return Plan::default();
+    };
+    let in_window = |m: u16| l.minute >= m && l.minute < m + START_WINDOW;
+    // Scheduled stop.
+    if let Some(stop) = st.app.scene_stop {
+        if l.minute >= stop {
+            let mut app = st.app.clone();
+            app.scene_stop = None;
+            if !in_window(stop) {
+                return Plan {
+                    app: Some(app),
+                    log: vec!["scene stop time missed (ductbridge was not running)".into()],
+                    ..Plan::default()
+                };
+            }
+            let q = r#"json={"ac1":{"info":{"state":"off"}}}"#;
+            return match crate::api::set_aircon(q, st, now) {
+                Ok(mut p) => {
+                    let mut a = p.app.take().unwrap_or(app);
+                    a.scene_stop = None;
+                    p.app = Some(a);
+                    p.log.push("scene stop time: unit off".into());
+                    p
+                }
+                Err(e) => Plan {
+                    app: Some(app),
+                    log: vec![format!("scene stop time: could not turn the unit off: {e}")],
+                    ..Plan::default()
+                },
+            };
+        }
+    }
+    // Scene timers, in the app's order; one per evaluation.
+    for id in &st.app.scenes.scenes_order {
+        let Some(scene) = st.app.scenes.scenes.get(id) else {
+            continue;
+        };
+        if scene.get("timerEnabled").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        let days = scene.get("activeDays").and_then(Value::as_u64).unwrap_or(0);
+        let Some(start) = scene
+            .get("startTime")
+            .and_then(Value::as_u64)
+            .filter(|&m| m < 24 * 60)
+        else {
+            continue;
+        };
+        if days >> l.weekday & 1 == 0
+            || !in_window(start as u16)
+            || st.app.scene_last_run.get(id) == Some(&l.day)
+        {
+            continue;
+        }
+        let mut plan = match run(st, id, now) {
+            Ok(p) => p,
+            Err(e) => Plan {
+                app: Some(st.app.clone()),
+                log: vec![format!("scene {id}: timer could not run it: {e}")],
+                ..Plan::default()
+            },
+        };
+        let app = plan.app.get_or_insert_with(|| st.app.clone());
+        app.scene_last_run.insert(id.clone(), l.day);
+        plan.log.push(format!("scene {id}: started by its timer"));
+        return plan;
+    }
+    Plan::default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bridge::{Bridge, TxMode};
+    use crate::features::Local;
     use std::time::Instant;
 
     fn st() -> BusState {
         Bridge::new(TxMode::Active, Instant::now()).1.snapshot()
+    }
+
+    /// A ready system: on, cool, fan high, 24 °C; zone 1 without a sensor,
+    /// zone 2 with one (see `api::tests::state`).
+    fn ready() -> BusState {
+        crate::api::tests::state()
+    }
+
+    fn local(minute: u16, weekday: u8, day: u32) -> Option<Local> {
+        Some(Local {
+            minute,
+            weekday,
+            day,
+        })
+    }
+
+    /// Records written by a plan, decoded per register.
+    fn writes(p: &Plan) -> Vec<String> {
+        p.writes.iter().map(|r| r.to_string()).collect()
     }
 
     fn q(json: &str) -> String {
@@ -182,7 +420,7 @@ mod tests {
 
     /// Apply a setScene request to `s`, returning the new state.
     fn set(s: &BusState, json: &str) -> Result<BusState, String> {
-        let p = set_scene(&q(json), s)?;
+        let p = set_scene(&q(json), s, Instant::now())?;
         let mut s = s.clone();
         s.app = p.app.unwrap();
         Ok(s)
@@ -253,29 +491,147 @@ mod tests {
         assert!(set(&s, r#"{"id":"sx","name":"one too many"}"#).is_err());
     }
 
+    /// A scene for the ready system, as the official app would send it.
+    const SCENE: &str = r#"{"id":"s10001","name":"Morning","timerEnabled":true,
+        "startTime":390,"activeDays":30,"airconStopTimeEnabled":true,"airconStopTime":480,
+        "lights":{},"sonos":{},
+        "aircons":{"ac1":{"info":{"state":"on","mode":"heat","fan":"low","setTemp":20.0,
+            "myZone":1,"freshAirStatus":"none","name":"Aircon","uid":"abcde"},
+        "zones":{"z01":{"number":1,"state":"open","value":50,"setTemp":22.0,"motionConfig":0},
+                 "z02":{"number":2,"state":"close","value":100,"setTemp":21.0,"tempSensorClash":false},
+                 "z05":{"number":5,"state":"open","value":100,"setTemp":21.0}}}}}"#;
+
+    fn with_scene(local: Option<Local>) -> BusState {
+        let mut s = set(&ready(), SCENE).unwrap();
+        s.local = local;
+        s
+    }
+
     #[test]
-    fn running_is_refused_and_logged() {
+    fn running_applies_what_the_system_can_take() {
+        let s = with_scene(local(400, 1, 100));
+        let p = run(&s, "s10001", Instant::now()).unwrap();
+        // Status: on, heat, fan low, 20 °C; MyZone left (zone 1 has no sensor).
+        // Zone 1: open 50 % (no setpoint: no sensor). Zone 2: closed, 21 °C.
+        assert_eq!(
+            writes(&p),
+            [
+                "0701abcde0501020128000100",
+                // Open 50 %; keeps the setpoint the box reports (24 °C).
+                "0701abcde0301b20030000000",
+                "0701abcde030264002a000000",
+            ]
+        );
+        assert!(p
+            .log
+            .iter()
+            .any(|l| l.contains("MyZone 1") && l.contains("zone 5")));
+        assert!(p.log.iter().any(|l| l.contains("run")));
+        // Stop time later today: scheduled.
+        assert_eq!(p.app.unwrap().scene_stop, Some(480));
+    }
+
+    #[test]
+    fn stop_time_is_only_scheduled_later_the_same_day() {
+        let p = run(&with_scene(local(500, 1, 100)), "s10001", Instant::now()).unwrap();
+        assert_eq!(p.app.as_ref().unwrap().scene_stop, None);
+        assert!(p.log.iter().any(|l| l.contains("already passed")));
+        let p = run(&with_scene(None), "s10001", Instant::now()).unwrap();
+        assert_eq!(p.app.as_ref().unwrap().scene_stop, None);
+        assert!(p.log.iter().any(|l| l.contains("not synchronised")));
+    }
+
+    #[test]
+    fn run_scene_and_run_now() {
+        let s = with_scene(local(400, 1, 100));
+        // Quoted, escaped, bare or percent-encoded id.
+        for id in [r#""s10001""#, r#"\"s10001\""#, "s10001", "%22s10001%22"] {
+            let p = run_scene(&q(id), &s, Instant::now()).unwrap();
+            assert_eq!(p.writes.len(), 3, "{id}");
+        }
+        assert!(run_scene(&q(r#""s9""#), &s, Instant::now())
+            .unwrap_err()
+            .contains("no scene"));
+        // runNow saves and runs; runNow itself is not stored.
         let p = set_scene(
-            &q(&MORNING.replace("\"id\"", "\"runNow\":true,\"id\"")),
-            &st(),
+            &q(&SCENE.replace("\"id\"", "\"runNow\":true,\"id\"")),
+            &ready(),
+            Instant::now(),
         )
         .unwrap();
-        assert!(p.log.iter().any(|l| l.contains("runNow ignored")));
-        assert!(p.log.iter().any(|l| l.contains("timer stored but not run")));
-        assert!(!p.app.as_ref().unwrap().scenes.scenes["s10001"]
+        assert_eq!(p.writes.len(), 3);
+        let app = p.app.unwrap();
+        assert!(app.scenes.scenes.contains_key("s10001"));
+        assert!(!app.scenes.scenes["s10001"]
             .as_object()
             .unwrap()
             .contains_key("runNow"));
-        let mut s = st();
-        s.app = p.app.unwrap();
-        // Quoted, escaped or bare id.
-        for id in [r#""s10001""#, r#"\"s10001\""#, "s10001", "%22s10001%22"] {
-            let e = run_scene(&q(id), &s).unwrap_err();
-            assert!(e.contains("not supported"), "{id}: {e}");
+        // A scene with nothing to apply is refused, not run empty.
+        let s = set(&ready(), r#"{"id":"s2","name":"empty"}"#).unwrap();
+        assert!(run(&s, "s2", Instant::now()).is_err());
+    }
+
+    fn apply(s: &BusState, p: Plan) -> BusState {
+        let mut s = s.clone();
+        if let Some(a) = p.app {
+            s.app = a;
         }
-        assert!(run_scene(&q(r#""s9""#), &s)
-            .unwrap_err()
-            .contains("no scene"));
+        s
+    }
+
+    #[test]
+    fn timers_run_once_a_day_on_active_days() {
+        let t = Instant::now();
+        // Monday 06:32, day 100: due (activeDays 30 = Monday–Thursday).
+        let s = with_scene(local(392, 1, 100));
+        let p = tick(&s, t);
+        assert_eq!(p.writes.len(), 3);
+        assert!(p.log.iter().any(|l| l.contains("started by its timer")));
+        let s = apply(&s, p);
+        assert_eq!(s.app.scene_last_run["s10001"], 100);
+        assert_eq!(s.app.scene_stop, Some(480));
+        // Not again the same day.
+        assert!(tick(&s, t).writes.is_empty());
+        // Too late in the morning (window 5 minutes), wrong day, no clock.
+        for l in [
+            local(395, 2, 101),
+            local(392, 0, 101),
+            local(389, 2, 101),
+            None,
+        ] {
+            let mut s2 = with_scene(l);
+            s2.app.scene_last_run = s.app.scene_last_run.clone();
+            assert!(tick(&s2, t).writes.is_empty(), "{l:?}");
+        }
+        // The next active day it runs again.
+        let mut s2 = with_scene(local(390, 2, 101));
+        s2.app.scene_last_run = s.app.scene_last_run.clone();
+        assert_eq!(tick(&s2, t).writes.len(), 3);
+        // Timer off: never.
+        let mut s3 = with_scene(local(392, 1, 100));
+        s3 = set(&s3, r#"{"id":"s10001","timerEnabled":false}"#).unwrap();
+        s3.local = local(392, 1, 100);
+        assert!(tick(&s3, t).writes.is_empty());
+    }
+
+    #[test]
+    fn stop_time_turns_the_unit_off() {
+        let t = Instant::now();
+        let mut s = ready();
+        s.app.scene_stop = Some(480);
+        // Before: nothing.
+        s.local = local(479, 1, 100);
+        assert_eq!(tick(&s, t), Plan::default());
+        // At the stop time: off (status on → off), stop cleared.
+        s.local = local(480, 1, 100);
+        let p = tick(&s, t);
+        assert_eq!(writes(&p), ["0701abcde0500010330000100"]);
+        assert_eq!(p.app.as_ref().unwrap().scene_stop, None);
+        // Missed (ductbridge was down): cleared, nothing written.
+        s.local = local(600, 1, 100);
+        let p = tick(&s, t);
+        assert!(p.writes.is_empty());
+        assert_eq!(p.app.unwrap().scene_stop, None);
     }
 
     #[test]

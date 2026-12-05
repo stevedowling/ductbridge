@@ -120,6 +120,9 @@ pub struct BusState {
     /// The box showed it has no MyFan (refused fan speed 5, or reported
     /// another speed back).
     pub my_fan_unsupported: bool,
+    /// Local time, set by the daemon every second; `None` while the clock
+    /// is not synchronised.
+    pub local: Option<crate::features::Local>,
     pub stats: Stats,
 }
 
@@ -212,6 +215,7 @@ impl BusState {
             offered: crate::features::Offered::default(),
             legacy: false,
             my_fan_unsupported: false,
+            local: None,
             stats: Stats::default(),
         }
     }
@@ -347,6 +351,11 @@ impl Handle {
     }
 
     /// Replace the tablet-side state (at startup, from the state file).
+    /// Set the local time (the daemon, every second).
+    pub fn set_local(&self, local: Option<crate::features::Local>) {
+        lock(&self.state).local = local;
+    }
+
     /// Set the tablet-side features offered to apps (from the config, at
     /// startup; the controller's first evaluation applies it).
     pub fn set_offered(&self, offered: crate::features::Offered) {

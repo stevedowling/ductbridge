@@ -91,6 +91,10 @@ pub struct AppState {
     pub quiet_night_transition: Option<Transition>,
     /// Scenes added and edited from apps.
     pub scenes: crate::scenes::Scenes,
+    /// Turn the unit off at this local minute today (a scene's stop time).
+    pub scene_stop: Option<u16>,
+    /// Scene id → local day it last ran on its timer (once a day).
+    pub scene_last_run: BTreeMap<String, u32>,
 }
 
 impl Default for AppState {
@@ -112,6 +116,8 @@ impl Default for AppState {
             quiet_night_saved: None,
             quiet_night_transition: None,
             scenes: crate::scenes::Scenes::default(),
+            scene_stop: None,
+            scene_last_run: BTreeMap::new(),
         }
     }
 }
