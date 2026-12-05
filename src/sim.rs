@@ -40,6 +40,11 @@ const DRIFT_EVERY: Duration = Duration::from_secs(10);
 /// Re-report the status this often even if nothing changed, so the unit
 /// stays online (the tablet marks it offline after 80 s of silence).
 const HEARTBEAT: Duration = Duration::from_secs(30);
+/// While a zone has no sensor, a wireless sensor asks to pair this often
+/// (register 12, the aa_interop example's sensor 01613d).
+const PAIR_EVERY: Duration = Duration::from_secs(20);
+/// The simulated wireless sensor waiting to be paired.
+pub const SIM_SENSOR: u32 = 0x01613d;
 /// Room temperature the zones drift to when not conditioned.
 const AMBIENT: f32 = 26.0;
 
@@ -58,6 +63,7 @@ pub struct SimBox {
     next_ping: Instant,
     next_drift: Instant,
     next_heartbeat: Instant,
+    next_pair: Instant,
     /// Registers changed since last reported.
     dirty: BTreeSet<Key>,
     /// Speak the legacy XML channel instead of CAN2 registers.
@@ -98,6 +104,7 @@ impl SimBox {
             next_ping: now + PING_EVERY,
             next_drift: now + DRIFT_EVERY,
             next_heartbeat: now + HEARTBEAT,
+            next_pair: now + PAIR_EVERY,
             dirty: BTreeSet::new(),
             legacy: false,
         };
@@ -284,6 +291,10 @@ impl SimBox {
             0x03 => self.rec(0x03, self.zones[zone as usize - 1]),
             0x04 => self.rec(0x04, [zone, 0, 100, 0, 0, 0, 0]),
             0x05 => self.rec(0x05, self.status),
+            0x12 => {
+                let [_, a, b, c] = SIM_SENSOR.to_be_bytes();
+                self.rec(0x12, [a, b, c, 0x40, 0x0e, 0, 0]) // pair bit, rev 14
+            }
             _ => self.rec(0x06, [2, 3, 3, 0, 0, 0, 0]), // firmware 2.3, cb type 3
         }
     }
@@ -365,6 +376,19 @@ impl SimBox {
                         self.dirty.remove(&(0x03, n));
                     }
                 }
+                // Attach the waiting sensor to a zone: it now reports there.
+                0x12 if w.uid == SIM_UNIT.1 => {
+                    let sensor = u32::from_be_bytes([0, w.payload[0], w.payload[1], w.payload[2]]);
+                    let n = w.payload[3];
+                    if sensor == SIM_SENSOR && (1..=self.zones.len() as u8).contains(&n) {
+                        let i = n as usize - 1;
+                        self.zones[i][2] = 2;
+                        self.measured[i].get_or_insert(AMBIENT);
+                        self.write_measured();
+                        out.push(self.record_for((0x03, n)));
+                        self.dirty.remove(&(0x03, n));
+                    }
+                }
                 _ => {}
             }
         }
@@ -413,6 +437,12 @@ impl SimBox {
         if now >= self.next_heartbeat {
             self.next_heartbeat = now + HEARTBEAT;
             self.dirty.insert((0x05, 0));
+        }
+        if now >= self.next_pair {
+            self.next_pair = now + PAIR_EVERY;
+            if !self.legacy && self.zones.iter().any(|z| z[2] == 0) {
+                self.dirty.insert((0x12, 0));
+            }
         }
         if self.out.front().is_some_and(|(t, _)| *t <= now) {
             return self.out.pop_front().map(|(_, b)| b);
@@ -620,6 +650,45 @@ mod tests {
         assert_eq!(d["aircons"]["ac1"]["info"]["mode"], "heat");
         assert_eq!(d["aircons"]["ac1"]["zones"]["z03"]["value"], 80);
         assert!(h.snapshot().pending.is_empty(), "confirmed and reflected");
+    }
+
+    #[test]
+    fn a_wireless_sensor_is_paired_from_the_web_flow() {
+        let mut t = Instant::now();
+        let mut sim = SimBox::new(t);
+        let (mut b, h) = Bridge::new(TxMode::Active, t);
+        drive(&mut b, &mut sim, &mut t, 10);
+        assert!(h.pairing_confirm(t).unwrap_err().contains("no sensor"));
+        h.pairing_start(3, t).unwrap();
+        assert_eq!(h.pairing_status(t)["state"], "waiting");
+        drive(&mut b, &mut sim, &mut t, 25);
+        let s = h.pairing_status(t);
+        assert_eq!(
+            (s["state"].as_str(), s["sensorUid"].as_str()),
+            (Some("found"), Some("01613d"))
+        );
+        h.pairing_confirm(t).unwrap();
+        assert_eq!(h.pairing_status(t)["state"], "attaching");
+        drive(&mut b, &mut sim, &mut t, 3);
+        let s = h.pairing_status(t);
+        assert_eq!(s["state"], "done", "{s}");
+        assert_eq!(s["paired"]["3"], "01613d");
+        let d = api::system_data(&h.snapshot(), &ApiInfo::default(), t).unwrap();
+        assert_eq!(d["aircons"]["ac1"]["zones"]["z03"]["type"], 1);
+        assert_eq!(
+            h.app().1.paired_sensors.get(&3).map(String::as_str),
+            Some("01613d")
+        );
+    }
+
+    #[test]
+    fn legacy_box_refuses_pairing() {
+        let mut t = Instant::now();
+        let mut sim = SimBox::new_legacy(t);
+        let (mut b, h) = Bridge::new(TxMode::Active, t);
+        drive(&mut b, &mut sim, &mut t, 5);
+        assert!(h.pairing_start(3, t).unwrap_err().contains("XML"));
+        assert_eq!(h.pairing_status(t)["available"], false);
     }
 
     #[test]

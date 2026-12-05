@@ -296,6 +296,9 @@ pub struct AppState {
     pub scene_stop: Option<u16>,
     /// Scene id → local day it last ran on its timer (once a day).
     pub scene_last_run: BTreeMap<String, u32>,
+    /// Zone → uid (6 lowercase hex digits) of the wireless sensor ductbridge
+    /// paired to it (register boxes; the box cannot report it back).
+    pub paired_sensors: BTreeMap<u8, String>,
 }
 
 impl Default for AppState {
@@ -324,6 +327,7 @@ impl Default for AppState {
             quiet_night_switched: None,
             scene_stop: None,
             scene_last_run: BTreeMap::new(),
+            paired_sensors: BTreeMap::new(),
         }
     }
 }
@@ -414,6 +418,18 @@ impl AppState {
                 _ => fixed.push(format!("dropped zone {n} name {s:?}")),
             }
         }
+        self.paired_sensors.retain(|z, uid| {
+            let ok = (1..=crate::registers::MAX_ZONES).contains(z)
+                && uid.len() == 6
+                && uid
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && uid != "000000";
+            if !ok {
+                fixed.push(format!("dropped paired sensor {uid:?} for zone {z}"));
+            }
+            ok
+        });
         // Never restore or reissue out-of-range bytes onto the bus.
         if let Some(saved) = &self.quiet_night_saved {
             let ok = payload_valid(crate::registers::SystemStatus::REG, saved.status)
@@ -517,6 +533,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn bad_paired_sensors_are_dropped_on_load() {
+        let mut s = AppState::default();
+        for (z, u) in [
+            (1, "01613d"),
+            (2, "01613D"),
+            (3, "000000"),
+            (11, "abcdef"),
+            (4, "12345"),
+        ] {
+            s.paired_sensors.insert(z, u.into());
+        }
+        let fixed = s.normalize();
+        assert_eq!(fixed.len(), 4, "{fixed:?}");
+        assert_eq!(
+            s.paired_sensors.into_iter().collect::<Vec<_>>(),
+            vec![(1, "01613d".to_string())]
+        );
     }
 
     #[test]

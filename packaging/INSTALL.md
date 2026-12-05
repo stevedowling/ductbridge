@@ -273,6 +273,17 @@ before unplugging the original tablet:
    (0 = `noCode`, 1 = `codeEnabled`, 2 = `expired`; older documents had 1
    and 2 swapped), bytes 2–3 the firmware major and minor.
 3. Then run ductbridge listen-only, then active, as in steps 4–6.
+4. Sensor pairing (experimental, never run on a real box): in the web
+   app's Sensors tab, press "Pair sensor" on a zone, then the pair button
+   on the sensor. ductbridge waits up to 2 minutes for the box's
+   register 12 pairing request and shows the sensor's id; "Attach sensor"
+   sends `07 01 <unit> 12 <sensor id> <zone> 000000` (unit type 08 on
+   RF/split boxes). It counts as paired once the zone reports a sensor
+   and a temperature. Check the log lines starting `sensor pairing:`. If
+   no request arrives, capture the original tablet pairing a sensor with
+   `ductbridge-monitor` and compare the `reg 12` records. ductbridge
+   never sends a zero sensor id (its meaning is unclear: pair by zone, or
+   detach) and does not remove the sensor from other zones.
 
 To capture, run the monitor from step 4 with the original tablet connected,
 save its output, and do the action on the tablet:

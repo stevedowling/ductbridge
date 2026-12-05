@@ -25,6 +25,7 @@ input[type=number] { width:6.5em; }
 td input[type=number] { width:5em; }
 input[type=checkbox] { width:auto; }
 button { background:var(--accent); color:#fff; border:0; border-radius:6px; padding:7px 14px; cursor:pointer; }
+button:disabled { opacity:.45; cursor:default; }
 button.plain { background:none; color:var(--accent); border:1px solid var(--line); }
 button.danger { background:none; color:var(--bad); border:1px solid var(--line); }
 .row { display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end; }
@@ -67,6 +68,7 @@ dd { margin:0; }
   <button data-tab="scenes" class="on">Scenes</button>
   <button data-tab="sleep">MySleep$aver</button>
   <button data-tab="fan">MyFan</button>
+  <button data-tab="sensors">Sensors</button>
   <button data-tab="status">Status</button>
   <button data-tab="account" id="accountTab">Account</button>
 </nav>
@@ -146,6 +148,20 @@ dd { margin:0; }
     <div class="row" id="fanFields"></div>
     <div class="actions"><button id="fanSave">Save</button><button id="fanDefaults" class="plain">Defaults</button></div>
     <div id="fanMsg" class="msg"></div>
+  </section>
+</div>
+
+<div data-pane="sensors" class="hidden">
+  <section class="card">
+    <h2>Wireless sensors</h2>
+    <p class="muted">Experimental, not yet tried on real hardware. Pairs a wireless temperature sensor to a zone on newer control boxes. Older (XML) control boxes cannot pair sensors through ductbridge.</p>
+    <div id="pairUnavailable" class="msg bad"></div>
+    <table><tbody id="pairZones"></tbody></table>
+    <div id="pairPanel" class="hidden">
+      <p id="pairText"></p>
+      <div class="actions"><button id="pairConfirm" class="hidden">Attach sensor</button><button id="pairCancel" class="plain">Cancel</button></div>
+    </div>
+    <div id="pairMsg" class="msg"></div>
   </section>
 </div>
 
@@ -260,6 +276,7 @@ for (const b of document.querySelectorAll("#tabs button")) {
     for (const x of document.querySelectorAll("#tabs button")) x.classList.toggle("on", x === b);
     for (const p of document.querySelectorAll("[data-pane]")) p.classList.toggle("hidden", p.dataset.pane !== b.dataset.tab);
     if (b.dataset.tab === "status") loadStatus();
+    if (b.dataset.tab === "sensors") loadSensors();
   };
 }
 
@@ -480,6 +497,57 @@ async function loadStatus() {
   }
 }
 $("statusRefresh").onclick = loadStatus;
+
+/* ---------- sensors ---------- */
+let pairTimer = null;
+async function pairCall(path) {
+  try {
+    const v = await getJson(path);
+    if (v.ack === false) msg($("pairMsg"), v.reason || "refused"); else msg($("pairMsg"), "");
+    renderPairing(v.pairing);
+  } catch (e) { msg($("pairMsg"), e.message); }
+}
+async function loadSensors() {
+  await loadSystem();
+  try { renderPairing(await getJson("/ductbridge/pairing")); } catch (e) { msg($("pairMsg"), e.message); }
+}
+function renderPairing(p) {
+  clearTimeout(pairTimer);
+  if (!p) return;
+  $("pairUnavailable").textContent = p.available ? "" : (p.reason || "");
+  const busy = ["waiting", "found", "attaching"].includes(p.state);
+  const body = $("pairZones"); body.innerHTML = "";
+  for (const z of zoneList()) {
+    const tr = document.createElement("tr");
+    const name = document.createElement("td"); name.textContent = z.name;
+    const info = document.createElement("td"); info.className = "muted";
+    const uid = (p.paired || {})[String(z.n)];
+    info.textContent = (z.sensor ? "sensor" : "no sensor") + (uid ? " · " + uid + " paired by ductbridge" : "");
+    const act = document.createElement("td");
+    const b = document.createElement("button"); b.className = "plain"; b.textContent = "Pair sensor";
+    b.disabled = !p.available || busy;
+    b.onclick = () => pairCall("/ductbridge/pairStart?zone=" + z.n);
+    act.appendChild(b); tr.append(name, info, act); body.appendChild(tr);
+  }
+  const zn = n => { const z = zoneList().find(x => x.n === n); return z ? z.name : "zone " + n; };
+  const text = {
+    waiting: () => "Waiting for a sensor for " + zn(p.zone) + ". Press the pair button on the sensor now (up to 2 minutes).",
+    found: () => "Sensor " + p.sensorUid + " (revision " + p.sensorMajorRev + ") asks to pair. Attach it to " + zn(p.zone) + "?",
+    attaching: () => "Attaching sensor " + p.sensorUid + " to " + zn(p.zone) + "; waiting for the control box to report it…",
+    done: () => "Sensor " + p.sensorUid + " paired with " + zn(p.zone) + ".",
+    failed: () => "Pairing " + zn(p.zone) + " did not complete: " + p.reason + ".",
+  }[p.state];
+  $("pairPanel").classList.toggle("hidden", !text);
+  $("pairText").textContent = text ? text() : "";
+  $("pairConfirm").classList.toggle("hidden", p.state !== "found");
+  $("pairCancel").textContent = busy ? "Cancel" : "Close";
+  if (busy) pairTimer = setTimeout(async () => {
+    if (p.state === "attaching") await loadSystem();
+    try { renderPairing(await getJson("/ductbridge/pairing")); } catch (e) { msg($("pairMsg"), e.message); }
+  }, 2000);
+}
+$("pairConfirm").onclick = () => pairCall("/ductbridge/pairConfirm");
+$("pairCancel").onclick = () => pairCall("/ductbridge/pairCancel");
 
 /* ---------- account ---------- */
 $("pwForm").onsubmit = async ev => {
