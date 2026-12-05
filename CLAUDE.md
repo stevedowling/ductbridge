@@ -133,7 +133,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 170 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 173 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -271,20 +271,30 @@ control must not depend on the internet).
   `BusState::my_fan_unsupported`, logged), then hides it and refuses
   `autoAA` (`BusState::my_fan_offered`). `myFanSpeedIsRunning` while the
   fan is autoAA. The box's answer to `fanSpeed=5` is always logged.
-- Scenes (`AppState::scenes`, `src/scenes.rs`): `GET /setScene?json={…}`
-  adds or updates a scene by `id` (`s` + letters/digits, ≤ 16), merging the
+- Scenes (`AppState::scenes`, `src/scenes.rs`). The official app uses
+  `GET /setLightScene?json={scene}` and `/runLightScene?json={scene}` (only
+  the object's `id` is used) for scenes, aircon-only ones included;
+  `/setScene` and `/runScene?json="id"` are the same handlers. Saving adds
+  or updates a scene by `id` (`s` + letters/digits, ≤ 16), merging the
   fields sent over the stored ones (a new scene needs a name; names as other
   names, ≤ 32); `name: ""` deletes it; at most 32 scenes, 8 KiB each.
-  Stored as sent and reported in `getSystemData.myScenes` with
-  `scenesOrder`. No built-in scenes are created (a real tablet listed only
-  the user's). Observed shape: `startTime`/`airconStopTime` minutes after
+  `aircons` is format-checked on save (types/ranges as `setAircon`; unknown
+  fields kept); whether the system can take it is decided on run. `freshAir`
+  is stored as `freshAirStatus`. Stored as sent (unknown fields, `lights`,
+  `canMessages` etc. kept) and reported in `getSystemData.myScenes` with
+  `scenesOrder`. Built-ins `s0`–`s4` (MyUndo, MyWelcome, MyGoodbye, MyEco,
+  MySunset) are never created up front (a real tablet listed only the
+  user's; the app always draws MyWelcome/MyGoodbye itself): saving one
+  creates it from what the app sends under its own name; running an unstored
+  one is a no-op (info); deleting or renaming one is refused. No MyUndo
+  snapshot is taken before runs. Observed shape: `startTime`/`airconStopTime` minutes after
   midnight, `activeDays` bitmask with bit 0 = Sunday.
   Running (`scenes::run`: `GET /runScene?json="id"`, `runNow: true` in
   `setScene`, or the timer) applies `aircons.ac1` through `set_aircon`
   (same validation, all-or-nothing), keeping only state/mode/fan/setTemp/
   myZone/freshAirStatus and zone state/value/setTemp, and leaving out what
   the system cannot take (MyZone or zone setpoint on a sensorless zone,
-  zones it lacks, fresh air "none"; logged). `airconStopTimeEnabled` sets
+  zones it lacks, fresh air "none"; one warning each, via `Plan::warnings`). `airconStopTimeEnabled` sets
   `AppState::scene_stop` if the stop time is later the same day (else
   logged, unverified). `scenes::tick` (controller, every evaluation, via
   `BusState::local`, which the daemon sets each second and is `None`
@@ -396,8 +406,9 @@ Each logs a line containing "unverified" when it acts.
 - Filter reset: capture the original tablet's bus write, then implement.
 - Dry and MyFan appear in the app once `unitType` is reported; legacy
   `mode=5` and `fanSpeed=5` are applied and reported back by the box.
-- Scenes: the app's add/edit/run requests are `setScene`/`runScene` as
-  implemented; a scene timer starts it on its days; the stop time turns the
+- Scenes: the app's add/edit/run requests are `setLightScene`/
+  `runLightScene` as implemented, and MyWelcome/MyGoodbye stay visible with
+  saved custom scenes listed; a scene timer starts it on its days; the stop time turns the
   unit off; a manual run after the stop time does not stop it the next day.
 
 ## Next: milestone 4 — install

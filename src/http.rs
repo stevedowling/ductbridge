@@ -92,15 +92,20 @@ pub fn route(
                 }
             }
         }
-        p @ ("/setAircon" | "/setMySystem" | "/setScene" | "/runScene") => {
+        p @ ("/setAircon" | "/setMySystem" | "/setScene" | "/runScene" | "/setLightScene"
+        | "/runLightScene") => {
             let name = &p[1..];
             let now = Instant::now();
             let result = handle
                 .submit(now, |st| {
                     let plan = match name {
                         "setAircon" => api::set_aircon(&req.query, st, now)?,
-                        "setScene" => crate::scenes::set_scene(&req.query, st, now)?,
-                        "runScene" => crate::scenes::run_scene(&req.query, st, now)?,
+                        "setScene" | "setLightScene" => {
+                            crate::scenes::set_scene(&req.query, st, now)?
+                        }
+                        "runScene" | "runLightScene" => {
+                            crate::scenes::run_scene(&req.query, st, now)?
+                        }
                         _ => api::set_my_system(&req.query, st)?,
                     };
                     for w in &plan.writes {
@@ -335,6 +340,22 @@ mod tests {
         let (_, d) = get(addr, "/getSystemData");
         assert_eq!(d["myScenes"]["scenes"]["s10001"]["name"], "Morning");
         assert_eq!(d["myScenes"]["scenesOrder"], json!(["s10001"]));
+        // The official app's endpoints: setLightScene / runLightScene.
+        let (_, d) = get(
+            addr,
+            r#"/setLightScene?json={"id":"s10002","name":"Evening","aircons":{"ac1":{"info":{"state":"off"}}}}"#,
+        );
+        assert_eq!(d["ack"], true, "{d}");
+        let (_, d) = get(
+            addr,
+            r#"/runLightScene?json={"id":"s10002","name":"Evening"}"#,
+        );
+        assert_eq!(d["ack"], true, "{d}");
+        let (_, d) = get(
+            addr,
+            r#"/runLightScene?json={"id":"s1","name":"MyWelcome"}"#,
+        );
+        assert_eq!(d["ack"], true, "unstored built-in: no-op, {d}");
         let (_, d) = get(addr, r#"/runScene?json="s10001""#);
         assert_eq!(d["ack"], false);
         assert_eq!(get(addr, "/nope").0, 404);
