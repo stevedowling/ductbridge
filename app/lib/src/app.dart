@@ -58,12 +58,21 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
   @override
   void initState() {
     super.initState();
-    widget.store.load().then((s) {
-      if (!mounted) return;
-      setState(() {
-        _loaded = true;
-        _use(s);
-      });
+    _load();
+  }
+
+  Future<void> _load() async {
+    ConnectionSettings s;
+    try {
+      s = await widget.store.load();
+    } on Object {
+      // Unreadable settings: start over rather than hang on a blank screen.
+      s = const ConnectionSettings();
+    }
+    if (!mounted) return;
+    setState(() {
+      _loaded = true;
+      _use(s);
     });
   }
 
@@ -102,15 +111,25 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
     return null;
   }
 
-  Future<void> _removeRemote() async {
-    await widget.store.saveRemote(null);
+  Future<String?> _removeRemote() async {
+    try {
+      await widget.store.saveRemote(null);
+    } on SecretStoreException catch (x) {
+      return x.message;
+    }
     _apply(_settings.withRemote(null));
+    return null;
   }
 
-  Future<void> _forget() async {
+  Future<String?> _forget() async {
+    try {
+      await widget.store.saveRemote(null);
+    } on SecretStoreException catch (x) {
+      return x.message;
+    }
     await widget.store.saveHome(null);
-    await widget.store.saveRemote(null);
     _apply(const ConnectionSettings());
+    return null;
   }
 
   void _push(WidgetBuilder b) =>

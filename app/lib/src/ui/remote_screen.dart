@@ -23,7 +23,9 @@ class RemoteScreen extends StatefulWidget {
   /// Saves the endpoint; returns an error message, or null on success.
   final Future<String?> Function(AccessEndpoint e) onSave;
   final AccessEndpoint? initial;
-  final VoidCallback? onRemove;
+
+  /// Removes remote access; returns an error message, or null on success.
+  final Future<String?> Function()? onRemove;
 
   @override
   State<RemoteScreen> createState() => _RemoteScreenState();
@@ -75,6 +77,8 @@ class _RemoteScreenState extends State<RemoteScreen> {
     } finally {
       client.close();
     }
+    // Left the screen while testing: the user gave up, save nothing.
+    if (!mounted) return;
     error ??= await widget.onSave(e);
     if (!mounted) return;
     setState(() {
@@ -104,7 +108,17 @@ class _RemoteScreenState extends State<RemoteScreen> {
         ],
       ),
     );
-    if (ok == true) widget.onRemove?.call();
+    if (ok != true || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final error = await widget.onRemove?.call();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _error = error;
+    });
   }
 
   InputDecoration _field(

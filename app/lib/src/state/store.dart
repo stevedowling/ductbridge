@@ -85,7 +85,10 @@ class MemorySecretStore implements SecretStore {
   }
 
   @override
-  Future<void> delete(String key) async => values.remove(key);
+  Future<void> delete(String key) async {
+    if (broken) throw StateError('no keyring');
+    values.remove(key);
+  }
 }
 
 /// Remembers [ConnectionSettings].
@@ -118,11 +121,13 @@ class PrefsSettingsStore implements SettingsStore {
     LocalEndpoint? home;
     final h = await _prefs.getString(_homeKey);
     if (h != null) home = LocalEndpoint.fromJson(_decode(h));
+    // Anything unexpected in storage means "not set up", never a crash.
 
     AccessEndpoint? remote;
     final r = await _prefs.getString(_remoteKey);
     if (r != null) {
-      final url = (_decode(r) as Map?)?['url'];
+      final saved = _decode(r);
+      final url = saved is Map ? saved['url'] : null;
       String? token;
       try {
         token = await _secrets.read(_tokenKey);
@@ -153,12 +158,17 @@ class PrefsSettingsStore implements SettingsStore {
   @override
   Future<void> saveRemote(AccessEndpoint? e) async {
     if (e == null) {
-      await _prefs.remove(_remoteKey);
+      // Token first: if the keystore refuses, the URL stays so removing
+      // can be retried, and the user is told the token is still here.
       try {
         await _secrets.delete(_tokenKey);
       } on Object {
-        // Nothing stored, or no keystore: either way nothing to remove.
+        throw const SecretStoreException(
+          'Could not delete the token from this device\'s keystore. Try '
+          'again, and revoke the token in Cloudflare.',
+        );
       }
+      await _prefs.remove(_remoteKey);
       return;
     }
     try {
@@ -199,8 +209,12 @@ class MemorySettingsStore implements SettingsStore {
 
   @override
   Future<void> saveRemote(AccessEndpoint? e) async {
-    if (e != null && secretsBroken) {
-      throw const SecretStoreException('Could not store the token securely.');
+    if (secretsBroken) {
+      throw SecretStoreException(
+        e == null
+            ? 'Could not delete the token.'
+            : 'Could not store the token securely.',
+      );
     }
     settings = settings.withRemote(e);
   }

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:ductbridge_app/src/api/client.dart';
 import 'package:ductbridge_app/src/api/endpoint.dart';
@@ -125,6 +126,23 @@ void main() {
       );
     });
 
+    test('name lookup counts against the timeout', () async {
+      final fake = FakeDuctbridge();
+      final c = DuctbridgeClient(
+        const LocalEndpoint(host: 'ductbridge.local'),
+        httpClient: fake,
+        timeout: const Duration(milliseconds: 50),
+        resolve: (_) async {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          return [InternetAddress('192.168.1.20')];
+        },
+      );
+      final t = Stopwatch()..start();
+      await expectLater(c.fetchSystem(), throwsA(isA<ApiException>()));
+      expect(t.elapsed, lessThan(const Duration(milliseconds: 150)));
+      expect(fake.requests, isEmpty);
+    });
+
     for (final code in [302, 401, 403]) {
       test('HTTP $code from Access is AccessDenied', () {
         final c = DuctbridgeClient(remoteEndpoint, httpClient: _Status(code));
@@ -234,6 +252,29 @@ void main() {
         s.saveRemote(remoteEndpoint),
         throwsA(isA<SecretStoreException>()),
       );
+      expect((await s.load()).remote, isNull);
+    });
+
+    test('unexpected stored JSON is ignored, not a crash', () async {
+      final prefs = SharedPreferencesAsync();
+      await prefs.setString('endpoint.v1', '"x"');
+      await prefs.setString('remote.v1', '[]');
+      final s = PrefsSettingsStore(prefs: prefs, secrets: MemorySecretStore());
+      expect(await s.load(), const ConnectionSettings());
+    });
+
+    test('a refused delete keeps the URL so removal can be retried', () async {
+      final secrets = MemorySecretStore();
+      final s = PrefsSettingsStore(secrets: secrets);
+      await s.saveRemote(remoteEndpoint);
+      secrets.broken = true;
+      await expectLater(
+        s.saveRemote(null),
+        throwsA(isA<SecretStoreException>()),
+      );
+      secrets.broken = false;
+      expect((await s.load()).remote, remoteEndpoint);
+      await s.saveRemote(null);
       expect((await s.load()).remote, isNull);
     });
 

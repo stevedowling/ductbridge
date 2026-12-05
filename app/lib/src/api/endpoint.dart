@@ -307,6 +307,7 @@ const String _publicError =
 Future<({InternetAddress? address, String? error})> resolvePrivate(
   LocalEndpoint e, {
   Resolver resolve = systemResolver,
+  Duration timeout = const Duration(seconds: 5),
 }) async {
   final ip = InternetAddress.tryParse(e.host);
   if (ip != null) {
@@ -317,7 +318,7 @@ Future<({InternetAddress? address, String? error})> resolvePrivate(
   final notFound = 'Could not find "${e.host}" on this network';
   List<InternetAddress> addrs;
   try {
-    addrs = await resolve(e.host).timeout(const Duration(seconds: 5));
+    addrs = await resolve(e.host).timeout(timeout);
   } on Object {
     return (address: null, error: notFound);
   }

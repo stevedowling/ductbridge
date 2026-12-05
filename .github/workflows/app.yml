@@ -2,8 +2,10 @@ name: App
 
 on:
   push:
-    paths: ["app/**", ".github/workflows/app.yml"]
+    # Both filters: with tags alone, branch pushes would not run at all.
+    branches: ["**"]
     tags: ["app-v*"]
+    paths: ["app/**", ".github/workflows/app.yml"]
   pull_request:
     paths: ["app/**", ".github/workflows/app.yml"]
 

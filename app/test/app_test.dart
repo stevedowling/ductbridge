@@ -77,6 +77,30 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('leaving remote setup during the test saves nothing', (
+    tester,
+  ) async {
+    final store = MemorySettingsStore();
+    final gate = Completer<void>();
+    final fake = FakeDuctbridge()..gate = gate.future;
+    await launch(tester, store: store, fake: fake);
+    await tester.tap(find.text('Away from home? Set up remote access'));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'aircon.example.com');
+    await tester.enterText(fields.at(1), 'abc.access');
+    await tester.enterText(fields.at(2), 'cfast_secret');
+    await tester.tap(find.text('Test and save'));
+    await tester.pump();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(store.settings.remote, isNull);
+    expect(find.text('Connect to ductbridge'), findsOneWidget);
+    await close(tester);
+  });
+
   testWidgets('remote setup reports a missing keyring', (tester) async {
     final store = MemorySettingsStore(
       const ConnectionSettings(home: testEndpoint),

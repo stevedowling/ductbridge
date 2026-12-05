@@ -158,12 +158,23 @@ class DuctbridgeClient implements AirconApi {
 
   Future<Object?> _get(String path, {Object? jsonParam}) async {
     final e = endpoint;
+    // One deadline for the whole request, name lookup included, so a
+    // failover client's short home timeout really is short.
+    final clock = Stopwatch()..start();
     String? connectTo;
     if (e is LocalEndpoint) {
-      final target = await resolvePrivate(e, resolve: resolve);
+      final target = await resolvePrivate(
+        e,
+        resolve: resolve,
+        timeout: timeout,
+      );
       final address = target.address;
       if (address == null) throw NotAllowedException(target.error!);
       connectTo = address.address;
+    }
+    final left = timeout - clock.elapsed;
+    if (left <= Duration.zero) {
+      throw UnreachableException('No answer from ${endpoint.label}');
     }
 
     final abort = Completer<void>();
@@ -182,12 +193,12 @@ class DuctbridgeClient implements AirconApi {
           ..headers['Accept'] = 'application/json';
     // Connecting to the checked address; keep the name in Host.
     if (connectTo != null) request.headers['Host'] = e.baseUri.authority;
-    final deadline = Timer(timeout, stop);
+    final deadline = Timer(left, stop);
     final http.StreamedResponse response;
     final List<int> bytes;
     try {
       // The outer timeout is a backstop for clients that ignore the abort.
-      final backstop = timeout + const Duration(seconds: 2);
+      final backstop = left + const Duration(seconds: 2);
       response = await _http.send(request).timeout(backstop);
       bytes = await _readLimited(response.stream, stop).timeout(backstop);
     } on ApiException {

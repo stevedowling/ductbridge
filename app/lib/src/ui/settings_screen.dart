@@ -19,7 +19,9 @@ class SettingsScreen extends StatelessWidget {
   final AirconController controller;
   final VoidCallback onEditHome;
   final VoidCallback onEditRemote;
-  final VoidCallback onForget;
+
+  /// Forgets both connections; returns an error message, or null.
+  final Future<String?> Function() onForget;
 
   @override
   Widget build(BuildContext context) {
@@ -116,7 +118,12 @@ class SettingsScreen extends StatelessWidget {
                       ],
                     ),
                   );
-                  if (ok == true) onForget();
+                  if (ok != true) return;
+                  final error = await onForget();
+                  if (error != null && context.mounted) {
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(SnackBar(content: Text(error)));
+                  }
                 },
               ),
               Padding(
