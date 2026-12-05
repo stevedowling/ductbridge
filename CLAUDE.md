@@ -136,7 +136,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 201 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 207 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -209,8 +209,17 @@ PyPI client. Behaviour worth knowing:
   over current register values; all-or-nothing; unsupported fields
   (lights, things) are rejected with
   `{"ack":false,"reason":…}`.
-  Reply is always HTTP 200 with `ack`. `filterCleanStatus: 0` is accepted
-  and only logged (the bus write is not known yet).
+  Reply is always HTTP 200 with `ack`. Filter: `filterCleanStatus` is reported from
+  the box's flag (register 01 byte 6; legacy `filterCleanWarning`), so
+  apps show the box's filter warning. `filterCleanStatus: 0` resets it
+  (untested on hardware; logged "unverified"): register boxes get register
+  01 back with header `0x11`, bytes 1–5 echoed from the box's latest 01
+  (refused if none or invalid) and byte 6 = 0 (`registers::filter_reset`,
+  aa_interop `04-registers.md`); legacy boxes get
+  `setSystemData?filterCleanWarning=0` (the transport sends only that,
+  never the zone bytes). No optimistic update: the pending write clears
+  when 01 shows the flag 0, and the next 01 after confirmation logs
+  whether the warning cleared.
 - `setAircon` / `Handle::submit` return a `Plan`: writes plus an optional
   new `AppState`, applied together under the state lock (refused as a whole
   in listen-only mode or before Steady). `app_version` bumps on change.
@@ -462,7 +471,8 @@ client writes carried over). The session then goes Steady and:
   the real box (it applied each and reported the new value): `fanSpeed`,
   `centralDesiredTemp`, `unitControlTempsSetting`, zone `desiredTemp`,
   `userPercentSetting`, and `airconOnOff=0` / `zoneSetting=0|1`. Only
-  `FAstatus` (fresh air; that box has none) still logs "(unverified
+  `FAstatus` (fresh air; that box has none) and `filterCleanWarning=0`
+  (filter reset; accepted, effect unconfirmed) still log "(unverified
   command)". `mode` is from the spec, not yet exercised on a real box.
 - Zone names stay tablet-side (state file / config); the box's are
   placeholders like "ZONE 1". The box reports `tempSensorClash` 0 where
@@ -494,7 +504,12 @@ Each logs a line containing "unverified" when it acts.
 - MyAuto tie-break (zones too hot and too cold): stays in its current mode.
 - Quiet night start trigger (on + cooling in the window, zones cool enough).
 - Quiet night end: restore only vs also turning the unit off.
-- Filter reset: capture the original tablet's bus write, then implement.
+- Filter reset (needs the warning on): app reset → the log says whether
+  the box then reports the warning cleared. Legacy: the real box answered
+  `setSystemData?filterCleanWarning=0` with `<ack>1</ack>` and a made-up
+  field with `<ack>0</ack>` (so it knows the field), but the warning was
+  already 0. Register boxes: register 01 reset needs a register box to
+  confirm.
 - Dry and MyFan appear in the app once `unitType` is reported. On the real
   box `mode=5` (dry) works and `fanSpeed=5` is refused (hence MyFan is run
   by ductbridge). MyFan's speed choices on a real system: tune
