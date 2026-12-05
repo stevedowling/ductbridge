@@ -271,7 +271,7 @@ pub fn system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value,
         ac.insert("unitType".into(), json!(r.payload[0]));
     }
     // MyFan: the box's own automatic fan ("autoAA").
-    if st.offered.my_fan {
+    if st.my_fan_offered() {
         ac.insert("aaAutoFanModeEnabled".into(), json!(true));
     }
     let my_fan_running = ac.get("fan").and_then(Value::as_str) == Some("autoAA");
@@ -541,6 +541,7 @@ pub fn set_aircon(query: &str, st: &BusState, now: Instant) -> Result<Plan, Stri
                         &v,
                         as_object(val, "info")?,
                         st.offered,
+                        st.my_fan_offered(),
                         &mut app,
                         &mut plan.log,
                     )?;
@@ -646,6 +647,7 @@ fn info_write(
     v: &View,
     fields: &Map<String, Value>,
     offered: Offered,
+    my_fan: bool,
     app: &mut AppState,
     log: &mut Vec<String>,
 ) -> Result<Option<Record>, String> {
@@ -717,7 +719,7 @@ fn info_write(
             }
             "fan" => {
                 let s = as_str(val, "fan")?;
-                if s == "autoAA" && !offered.my_fan {
+                if s == "autoAA" && !my_fan {
                     return Err("fan \"autoAA\": MyFan not offered (config myfan)".into());
                 }
                 p[2] = fan_from_name(s)
@@ -1081,7 +1083,7 @@ mod tests {
         assert_eq!(i["fan"], "autoAA");
         assert_eq!(i["myFanSpeedIsRunning"], true);
         // MyFan not offered: not reported, and refused.
-        st.offered.my_fan = false;
+        st.my_fan_unsupported = true; // learned in auto mode
         let d = sd(&st, &ApiInfo::default()).unwrap();
         assert!(d["aircons"]["ac1"]["info"]
             .get("aaAutoFanModeEnabled")

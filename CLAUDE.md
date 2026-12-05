@@ -28,6 +28,10 @@ CH340) at `/dev/ttyUSB0`, run as a systemd service. Binaries are built by CI
   `cargo test` must pass. Add tests with each fix or feature.
 - Keep protocol logic pure (no I/O) so it is testable; I/O lives in thin
   adapters and binaries.
+- Capabilities come from what the control box reports, not from any one
+  installation (systems differ: older XML boxes, newer register boxes). Never
+  hard-code one system's values; where a box cannot report a capability,
+  offer it, detect a refusal and stop offering it, or make it configurable.
 
 ## Layout
 
@@ -135,6 +139,9 @@ Safety choices already implemented:
   and Pings about every 100 ms. Two transports now, chosen per session (see
   "Legacy XML transport" below). `ductbridge --probe FILE` records a box's
   replies to read-only polls (scrubbed FILE + private FILE.raw).
+- **The register (CAN2) transport has never run against a real control
+  box.** Newer systems likely use it: start with `ductbridge-monitor` and
+  listen-only before going active.
 
 Bridge behaviour worth knowing (beyond the session rules above):
 
@@ -256,10 +263,13 @@ control must not depend on the internet).
 - Unit type and MyFan: `info.unitType` = register 02 byte 0 (legacy:
   `zoneStationHasUnitControl`; the real box reports 25, as its tablet did),
   omitted until reported; the official app needs it to show Dry and MyFan.
-  `aaAutoFanModeEnabled: true` unless config `myfan = false` (then
-  `fan: "autoAA"` is refused); `myFanSpeedIsRunning` while the fan is
-  autoAA. MyFan is the box's own (legacy `fanSpeed=5`); the box's answer to
-  it is logged (warn if it reports another speed).
+  MyFan (fan "autoAA", the box's own; legacy `fanSpeed=5`): config `myfan`
+  = `auto` (default) / `true` / `false`. Boxes do not report MyFan support,
+  so `auto` offers it (`aaAutoFanModeEnabled: true`) until the box refuses
+  `fanSpeed=5` or reports another speed back (`Event::MyFanUnsupported` →
+  `BusState::my_fan_unsupported`, logged), then hides it and refuses
+  `autoAA` (`BusState::my_fan_offered`). `myFanSpeedIsRunning` while the
+  fan is autoAA. The box's answer to `fanSpeed=5` is always logged.
 - Timers: `countDownToOn/Off` minutes (int or numeric string, ≤ 720); at 0
   turn on/off. Setting one does not clear the other (unverified).
 - Climate control (`climateControlModeEnabled`): when on, cool/heat, not

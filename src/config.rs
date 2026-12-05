@@ -17,7 +17,7 @@
 //! aa_service_rev = "14.118"
 //! zone_names = "Living, Kitchen, Bed 1"   # zone 1 first, comma-separated
 //! features = "climate_control, myauto, quiet_night"  # offered to apps; "" for none
-//! myfan = true             # offer MyFan (the box's automatic fan, "autoAA")
+//! myfan = "auto"           # MyFan: auto (until the box refuses it), true, false
 //! ```
 
 use std::io;
@@ -166,9 +166,10 @@ fn set(cfg: &mut Config, key: &str, v: &str) -> Result<(), String> {
         }
         "myfan" => {
             cfg.features.my_fan = match v {
-                "true" => true,
-                "false" => false,
-                _ => return Err(format!("myfan {v:?} (true or false)")),
+                "auto" => crate::features::MyFan::Auto,
+                "true" => crate::features::MyFan::On,
+                "false" => crate::features::MyFan::Off,
+                _ => return Err(format!("myfan {v:?} (auto, true or false)")),
             }
         }
         "system_name" => cfg.api.system_name = v.to_string(),
@@ -384,8 +385,16 @@ mod tests {
         assert!(run("", bad).unwrap_err().contains("\"sleep\""));
         let f = |_: &Path| Ok("myfan = false\nfeatures = \"myauto\"".to_string());
         let o = run("", f).unwrap().features;
-        assert!(!o.my_fan && o.my_auto && !o.quiet_night);
-        assert!(run("", no_file).unwrap().features.my_fan);
+        assert!(o.my_fan == crate::features::MyFan::Off && o.my_auto && !o.quiet_night);
+        assert_eq!(
+            run("", no_file).unwrap().features.my_fan,
+            crate::features::MyFan::Auto
+        );
+        let f = |_: &Path| Ok("myfan = true".to_string());
+        assert_eq!(
+            run("", f).unwrap().features.my_fan,
+            crate::features::MyFan::On
+        );
         let bad = |_: &Path| Ok("myfan = yes".to_string());
         assert!(run("", bad).unwrap_err().contains("myfan"));
         // Replaced by `features` before any release.

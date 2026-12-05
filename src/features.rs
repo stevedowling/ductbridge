@@ -52,7 +52,20 @@ pub struct Offered {
     pub quiet_night: bool,
     /// MyFan (fan "autoAA", run by the box). Config `myfan`, not part of
     /// the `features` list.
-    pub my_fan: bool,
+    pub my_fan: MyFan,
+}
+
+/// Whether MyFan is offered. Neither protocol reports MyFan support, so
+/// `Auto` offers it until the box shows it lacks it (it refuses fan speed 5
+/// or reports another speed back); see [`BusState::my_fan_offered`].
+///
+/// [`BusState::my_fan_offered`]: crate::bridge::BusState::my_fan_offered
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MyFan {
+    #[default]
+    Auto,
+    On,
+    Off,
 }
 
 impl Default for Offered {
@@ -61,7 +74,7 @@ impl Default for Offered {
             climate_control: true,
             my_auto: true,
             quiet_night: true,
-            my_fan: true,
+            my_fan: MyFan::Auto,
         }
     }
 }
@@ -76,7 +89,7 @@ impl Offered {
             climate_control: false,
             my_auto: false,
             quiet_night: false,
-            my_fan: true,
+            my_fan: MyFan::Auto,
         };
         for name in s.split(',').map(str::trim).filter(|n| !n.is_empty()) {
             match name {

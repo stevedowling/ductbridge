@@ -193,7 +193,7 @@ the app; on/off timers; climate control (automatic MyZone); MyAuto; quiet
 night mode (22:00–06:00 by the Pi's clock: check `timedatectl` shows NTP on
 and the right time zone). The Pi has no battery-backed clock, so quiet night
 only starts once NTP has synchronised the clock; until then the log says
-"clock not synchronised". Everything else works without internet access. MyFan (the box's automatic fan, "autoAA") is offered unless `myfan = false`. Not supported: lights and "things".
+"clock not synchronised". Everything else works without internet access. MyFan (the box's automatic fan, "autoAA") is offered until the control box refuses it, then hidden (`myfan = "auto"`; `true` or `false` force it). Not supported: lights and "things".
 
 Temperature sensors: some models take their zone from DIP switches on the sensor and need no pairing. To replace one, set the new sensor's switches to the same zone as the old one; ductbridge plays no part. Each zone should have exactly one sensor set to it: two sensors on the same zone show as a sensor clash (`tempSensorClash`).
 

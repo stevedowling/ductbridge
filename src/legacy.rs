@@ -403,6 +403,8 @@ pub enum Outcome {
         warn: bool,
         msg: String,
     },
+    /// The box refused fan speed 5 or reported another speed: no MyFan.
+    MyFanUnsupported,
 }
 
 /// Poll cycle, command queue and confirmation tracking for one session.
@@ -552,6 +554,9 @@ impl Channel {
                         ),
                     };
                     self.outcomes.push(Outcome::Note { warn, msg });
+                    if refused || got.is_some_and(|f| f != "5") {
+                        self.outcomes.push(Outcome::MyFanUnsupported);
+                    }
                 }
                 self.settle(&inf.queued.writes, !is_refused(xml));
             }
@@ -946,6 +951,12 @@ pub(crate) mod tests {
             ch.submit(tw(status(p), 1), Some(&cur));
             assert_eq!(ch.on_ping(), "setSystemData?fanSpeed=5");
             ch.on_reply(reply, &m);
+            // A surprise also means the box has no MyFan.
+            assert_eq!(
+                ch.outcomes.contains(&Outcome::MyFanUnsupported),
+                warn,
+                "{reply}"
+            );
             assert!(
                 ch.outcomes
                     .iter()
