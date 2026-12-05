@@ -14,7 +14,7 @@ import 'fake_ductbridge.dart';
 Future<FakeDuctbridge> launch(
   WidgetTester tester, {
   FakeDuctbridge? fake,
-  EndpointStore? store,
+  SettingsStore? store,
   Size size = const Size(400, 860),
 }) async {
   tester.view.physicalSize = size;
@@ -23,8 +23,11 @@ Future<FakeDuctbridge> launch(
   final f = fake ?? FakeDuctbridge();
   await tester.pumpWidget(
     DuctbridgeApp(
-      store: store ?? MemoryEndpointStore(testEndpoint),
-      clientFactory: (e) => DuctbridgeClient(e, httpClient: f),
+      store:
+          store ??
+          MemorySettingsStore(const ConnectionSettings(home: testEndpoint)),
+      clientFactory: (e, {timeout = const Duration(seconds: 8)}) =>
+          DuctbridgeClient(e, httpClient: f, timeout: timeout),
       resolve: (_) async => [InternetAddress('192.168.1.20')],
     ),
   );
@@ -40,8 +43,62 @@ Future<void> close(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('remote only: set up Cloudflare Access from first launch', (
+    tester,
+  ) async {
+    final store = MemorySettingsStore();
+    final fake = await launch(tester, store: store);
+    await tester.tap(find.text('Away from home? Set up remote access'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remote access'), findsOneWidget);
+
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'http://aircon.example.com');
+    await tester.enterText(fields.at(1), 'abc.access');
+    await tester.enterText(fields.at(2), 'cfast_secret');
+    await tester.tap(find.text('Test and save'));
+    await tester.pump();
+    expect(find.textContaining('Must be https'), findsOneWidget);
+    expect(fake.requests, isEmpty);
+
+    await tester.enterText(fields.at(0), 'aircon.example.com');
+    await tester.tap(find.text('Test and save'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
+    expect(store.settings.remote?.clientSecret, 'cfast_secret');
+    expect(store.settings.home, isNull);
+    expect(find.text('Zone 1'), findsOneWidget);
+    expect(find.byTooltip('Connected through Cloudflare'), findsOneWidget);
+    expect(
+      fake.requests.last.headers['CF-Access-Client-Secret'],
+      'cfast_secret',
+    );
+    await close(tester);
+  });
+
+  testWidgets('remote setup reports a missing keyring', (tester) async {
+    final store = MemorySettingsStore(
+      const ConnectionSettings(home: testEndpoint),
+    )..secretsBroken = true;
+    await launch(tester, store: store);
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remote access'));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'aircon.example.com');
+    await tester.enterText(fields.at(1), 'abc.access');
+    await tester.enterText(fields.at(2), 'cfast_secret');
+    await tester.tap(find.text('Test and save'));
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
+    expect(find.textContaining('Could not store the token'), findsOneWidget);
+    expect(store.settings.remote, isNull);
+    await close(tester);
+  });
+
   testWidgets('first launch: connect, then control', (tester) async {
-    final store = MemoryEndpointStore();
+    final store = MemorySettingsStore();
     await launch(tester, store: store);
     expect(find.text('Connect to ductbridge'), findsOneWidget);
 
@@ -49,14 +106,14 @@ void main() {
     await tester.tap(find.text('Connect'));
     await tester.pumpAndSettle();
     expect(find.textContaining('on the internet'), findsOneWidget);
-    expect(store.endpoint, isNull);
+    expect(store.settings.home, isNull);
 
     await tester.enterText(find.byType(TextField), '192.168.1.20');
     await tester.tap(find.text('Connect'));
     await tester.pump();
     await tester.pump();
     await tester.pump();
-    expect(store.endpoint, testEndpoint);
+    expect(store.settings.home, testEndpoint);
     expect(find.text('Zone 1'), findsOneWidget);
     expect(find.text('24.0°'), findsOneWidget);
     await close(tester);

@@ -1,21 +1,24 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../api/endpoint.dart';
+import '../api/client.dart' show Via;
 import '../state/controller.dart';
+import '../state/store.dart';
 import 'zone_card.dart' show showRenameDialog;
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({
     super.key,
-    required this.endpoint,
+    required this.settings,
     required this.controller,
-    required this.onChangeAddress,
+    required this.onEditHome,
+    required this.onEditRemote,
     required this.onForget,
   });
 
-  final Endpoint endpoint;
+  final ConnectionSettings settings;
   final AirconController controller;
-  final VoidCallback onChangeAddress;
+  final VoidCallback onEditHome;
+  final VoidCallback onEditRemote;
   final VoidCallback onForget;
 
   @override
@@ -32,18 +35,36 @@ class SettingsScreen extends StatelessWidget {
               _Header('Connection'),
               ListTile(
                 leading: const Icon(Icons.router_outlined),
-                title: const Text('ductbridge address'),
-                subtitle: Text(endpoint.label),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: onChangeAddress,
-              ),
-              const ListTile(
-                leading: Icon(Icons.lock_outline),
-                title: Text('Direct connection'),
+                title: const Text('Home address'),
                 subtitle: Text(
-                  'Home network or VPN only. Remote access through '
-                  'Cloudflare Access is planned.',
+                  settings.home?.label ?? 'Not set up: always remote',
                 ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: onEditHome,
+              ),
+              ListTile(
+                leading: const Icon(Icons.cloud_outlined),
+                title: const Text('Remote access'),
+                subtitle: Text(
+                  settings.remote == null
+                      ? 'Not set up: home network or VPN only'
+                      : 'Cloudflare Access · ${settings.remote!.label}',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: onEditRemote,
+              ),
+              ListTile(
+                leading: Icon(
+                  controller.via == Via.remote
+                      ? Icons.cloud_done_outlined
+                      : Icons.home_outlined,
+                ),
+                title: const Text('Connected'),
+                subtitle: Text(switch (controller.via) {
+                  Via.home => 'Directly, on the home network',
+                  Via.remote => 'Through Cloudflare (HTTPS)',
+                  null => 'Not yet',
+                }),
               ),
               if (info != null) ...[
                 _Header('Aircon'),

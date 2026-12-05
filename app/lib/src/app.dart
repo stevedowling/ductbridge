@@ -2,14 +2,36 @@ import 'package:material_ui/material_ui.dart';
 
 import 'api/client.dart';
 import 'api/endpoint.dart';
+import 'api/failover.dart';
 import 'state/controller.dart';
 import 'state/store.dart';
 import 'ui/connect_screen.dart';
 import 'ui/home_screen.dart';
+import 'ui/remote_screen.dart';
 import 'ui/settings_screen.dart';
 import 'ui/theme.dart';
 
-DuctbridgeClient defaultClient(Endpoint e) => DuctbridgeClient(e);
+DuctbridgeClient defaultClient(
+  Endpoint e, {
+  Duration timeout = const Duration(seconds: 8),
+}) => DuctbridgeClient(e, timeout: timeout);
+
+/// How long to wait for ductbridge at home before trying remote, when both
+/// are set up. Short, so leaving home is noticed quickly.
+const homeTimeoutWithRemote = Duration(seconds: 3);
+
+/// The API for [s]: direct, remote, or home first with remote as fallback.
+AirconApi apiFor(ConnectionSettings s, ClientFactory make) {
+  final home = s.home;
+  final remote = s.remote;
+  if (home != null && remote != null) {
+    return FailoverClient(
+      home: make(home, timeout: homeTimeoutWithRemote),
+      remote: make(remote),
+    );
+  }
+  return make((home ?? remote)!);
+}
 
 class DuctbridgeApp extends StatefulWidget {
   const DuctbridgeApp({
@@ -19,7 +41,7 @@ class DuctbridgeApp extends StatefulWidget {
     this.resolve = systemResolver,
   });
 
-  final EndpointStore store;
+  final SettingsStore store;
   final ClientFactory clientFactory;
   final Resolver resolve;
 
@@ -30,17 +52,17 @@ class DuctbridgeApp extends StatefulWidget {
 class _DuctbridgeAppState extends State<DuctbridgeApp> {
   final _navigator = GlobalKey<NavigatorState>();
   bool _loaded = false;
-  Endpoint? _endpoint;
+  ConnectionSettings _settings = const ConnectionSettings();
   AirconController? _controller;
 
   @override
   void initState() {
     super.initState();
-    widget.store.load().then((e) {
+    widget.store.load().then((s) {
       if (!mounted) return;
       setState(() {
         _loaded = true;
-        _use(e);
+        _use(s);
       });
     });
   }
@@ -51,47 +73,81 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
     super.dispose();
   }
 
-  void _use(Endpoint? e) {
+  void _use(ConnectionSettings s) {
     _controller?.dispose();
-    _endpoint = e;
-    _controller = e == null ? null : AirconController(widget.clientFactory(e));
+    _settings = s;
+    _controller = s.isEmpty
+        ? null
+        : AirconController(apiFor(s, widget.clientFactory));
   }
 
-  Future<void> _connected(Endpoint e) async {
-    await widget.store.save(e);
+  void _apply(ConnectionSettings s) {
     if (!mounted) return;
-    setState(() => _use(e));
+    setState(() => _use(s));
     _navigator.currentState?.popUntil((r) => r.isFirst);
+  }
+
+  Future<void> _saveHome(LocalEndpoint e) async {
+    await widget.store.saveHome(e);
+    _apply(_settings.withHome(e));
+  }
+
+  Future<String?> _saveRemote(AccessEndpoint e) async {
+    try {
+      await widget.store.saveRemote(e);
+    } on SecretStoreException catch (x) {
+      return x.message;
+    }
+    _apply(_settings.withRemote(e));
+    return null;
+  }
+
+  Future<void> _removeRemote() async {
+    await widget.store.saveRemote(null);
+    _apply(_settings.withRemote(null));
   }
 
   Future<void> _forget() async {
-    await widget.store.clear();
-    if (!mounted) return;
-    setState(() => _use(null));
-    _navigator.currentState?.popUntil((r) => r.isFirst);
+    await widget.store.saveHome(null);
+    await widget.store.saveRemote(null);
+    _apply(const ConnectionSettings());
   }
 
+  void _push(WidgetBuilder b) =>
+      _navigator.currentState?.push(MaterialPageRoute<void>(builder: b));
+
+  void _openHome() => _push(
+    (_) => ConnectScreen(
+      initial: _settings.home,
+      clientFactory: widget.clientFactory,
+      resolve: widget.resolve,
+      onConnected: _saveHome,
+    ),
+  );
+
+  void _openRemote() => _push(
+    (_) => RemoteScreen(
+      initial: _settings.remote,
+      clientFactory: widget.clientFactory,
+      onSave: _saveRemote,
+      // Removing the only connection would leave nothing to talk to: use
+      // "Forget" for that.
+      onRemove: _settings.remote != null && _settings.home != null
+          ? _removeRemote
+          : null,
+    ),
+  );
+
   void _openSettings() {
-    final e = _endpoint;
     final c = _controller;
-    if (e == null || c == null) return;
-    _navigator.currentState?.push(
-      MaterialPageRoute<void>(
-        builder: (_) => SettingsScreen(
-          endpoint: e,
-          controller: c,
-          onForget: _forget,
-          onChangeAddress: () => _navigator.currentState?.push(
-            MaterialPageRoute<void>(
-              builder: (_) => ConnectScreen(
-                initial: e,
-                clientFactory: widget.clientFactory,
-                resolve: widget.resolve,
-                onConnected: _connected,
-              ),
-            ),
-          ),
-        ),
+    if (c == null) return;
+    _push(
+      (_) => SettingsScreen(
+        settings: _settings,
+        controller: c,
+        onForget: _forget,
+        onEditHome: _openHome,
+        onEditRemote: _openRemote,
       ),
     );
   }
@@ -106,7 +162,8 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
       home = ConnectScreen(
         clientFactory: widget.clientFactory,
         resolve: widget.resolve,
-        onConnected: _connected,
+        onConnected: _saveHome,
+        onUseRemote: _openRemote,
       );
     } else {
       home = HomeScreen(

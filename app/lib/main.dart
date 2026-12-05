@@ -4,5 +4,5 @@ import 'src/app.dart';
 import 'src/state/store.dart';
 
 void main() {
-  runApp(DuctbridgeApp(store: PrefsEndpointStore()));
+  runApp(DuctbridgeApp(store: PrefsSettingsStore()));
 }

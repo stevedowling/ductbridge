@@ -35,7 +35,7 @@ class AirconController extends ChangeNotifier {
     DateTime Function()? clock,
   }) : _now = clock ?? DateTime.now;
 
-  final DuctbridgeClient client;
+  final AirconApi client;
   final Duration pollInterval;
   final Duration debounce;
   final DateTime Function() _now;
@@ -60,6 +60,9 @@ class AirconController extends ChangeNotifier {
   /// What to show: the last report with pending changes applied.
   SystemData? get data => _view;
   LinkState get link => _link;
+
+  /// How ductbridge was last reached (home or through Cloudflare).
+  Via? get via => client.via;
 
   /// Why the link is not [LinkState.ok], in words.
   String? get linkMessage => _linkMessage;

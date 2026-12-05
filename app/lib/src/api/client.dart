@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show HandshakeException;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -38,6 +39,12 @@ class RefusedException extends ApiException {
   const RefusedException(super.message);
 }
 
+/// Cloudflare Access did not let the request through: the service token
+/// is wrong, expired, or not allowed by a Service Auth policy.
+class AccessDeniedException extends ApiException {
+  const AccessDeniedException(super.message);
+}
+
 /// Anything else: an unexpected status or a reply that is not ductbridge's.
 class ProtocolException extends ApiException {
   const ProtocolException(super.message);
@@ -47,18 +54,40 @@ class ProtocolException extends ApiException {
 /// few hundred KiB at most.
 const int maxReplyBytes = 2 * 1024 * 1024;
 
+/// How the app is talking to ductbridge.
+enum Via {
+  /// Directly, on the home network or a VPN.
+  home,
+
+  /// Through Cloudflare Access.
+  remote,
+}
+
+/// What the app needs from ductbridge, however it is reached.
+abstract interface class AirconApi {
+  Future<SystemData> fetchSystem();
+  Future<void> setAircon(Map<String, Object?> aircon);
+  Future<void> runScene(String id);
+
+  /// The route the last successful request took; null before one.
+  Via? get via;
+  void close();
+}
+
 /// Talks to ductbridge's tablet API (port 2025).
 ///
 /// Only the requests the official apps make are used, so the app works the
 /// same against any ductbridge version.
 ///
-/// Every request first resolves the host and checks it is on a private
-/// network ([resolvePrivate]), then connects to that checked address, so a
-/// saved name that later points at the internet gets nothing. Redirects are
-/// never followed (so v2 credentials can never be sent anywhere but the
-/// configured host), replies are size-limited, and a request that misses
-/// [timeout] is aborted, not just abandoned.
-class DuctbridgeClient {
+/// For a [LocalEndpoint], every request first resolves the host and checks
+/// it is on a private network ([resolvePrivate]), then connects to that
+/// checked address, so a saved name that later points at the internet gets
+/// nothing. An [AccessEndpoint] is reached by name over HTTPS (certificate
+/// checked as usual) with its service-token headers. Either way redirects
+/// are never followed (so the token can never be sent anywhere else),
+/// replies are size-limited, and a request that misses [timeout] is
+/// aborted, not just abandoned.
+class DuctbridgeClient implements AirconApi {
   DuctbridgeClient(
     this.endpoint, {
     http.Client? httpClient,
@@ -71,9 +100,17 @@ class DuctbridgeClient {
   final Resolver resolve;
   final http.Client _http;
 
+  @override
+  Via? get via => switch (endpoint) {
+    LocalEndpoint() => Via.home,
+    AccessEndpoint() => Via.remote,
+  };
+
+  @override
   void close() => _http.close();
 
   /// `GET /getSystemData`.
+  @override
   Future<SystemData> fetchSystem() async {
     final json = await _get('/getSystemData');
     final data = SystemData.tryParse(json);
@@ -87,10 +124,12 @@ class DuctbridgeClient {
 
   /// `GET /setAircon?json={"ac1": aircon}`: [aircon] holds `info` and/or
   /// `zones` with only the fields to change.
+  @override
   Future<void> setAircon(Map<String, Object?> aircon) =>
       _ack('/setAircon', {'ac1': aircon});
 
   /// `GET /runScene?json="id"`.
+  @override
   Future<void> runScene(String id) => _ack('/runScene', id);
 
   Future<void> _ack(String path, Object? body) async {
@@ -118,9 +157,14 @@ class DuctbridgeClient {
   }
 
   Future<Object?> _get(String path, {Object? jsonParam}) async {
-    final target = await resolvePrivate(endpoint, resolve: resolve);
-    final address = target.address;
-    if (address == null) throw NotAllowedException(target.error!);
+    final e = endpoint;
+    String? connectTo;
+    if (e is LocalEndpoint) {
+      final target = await resolvePrivate(e, resolve: resolve);
+      final address = target.address;
+      if (address == null) throw NotAllowedException(target.error!);
+      connectTo = address.address;
+    }
 
     final abort = Completer<void>();
     void stop() {
@@ -130,13 +174,14 @@ class DuctbridgeClient {
     final request =
         http.AbortableRequest(
             'GET',
-            uriFor(path, jsonParam: jsonParam, host: address.address),
+            uriFor(path, jsonParam: jsonParam, host: connectTo),
             abortTrigger: abort.future,
           )
           ..followRedirects = false
           ..headers.addAll(endpoint.headers)
-          ..headers['Host'] = endpoint.baseUri.authority
           ..headers['Accept'] = 'application/json';
+    // Connecting to the checked address; keep the name in Host.
+    if (connectTo != null) request.headers['Host'] = e.baseUri.authority;
     final deadline = Timer(timeout, stop);
     final http.StreamedResponse response;
     final List<int> bytes;
@@ -152,11 +197,16 @@ class DuctbridgeClient {
     } on TimeoutException {
       stop();
       throw UnreachableException('No answer from ${endpoint.label}');
+    } on HandshakeException {
+      throw UnreachableException(
+        'Secure connection to ${endpoint.label} failed (certificate)',
+      );
     } on Object {
       throw UnreachableException('Cannot reach ${endpoint.label}');
     } finally {
       deadline.cancel();
     }
+    if (e is AccessEndpoint) _checkAccess(response);
     final Object? json;
     try {
       json = jsonDecode(utf8.decode(bytes));
@@ -179,6 +229,20 @@ class DuctbridgeClient {
         throw ProtocolException(
           'Unexpected reply (HTTP ${response.statusCode})',
         );
+    }
+  }
+
+  /// Cloudflare Access answers a rejected service token with a redirect to
+  /// its login page, or with 401/403 when strict service token
+  /// authentication is on (Cloudflare's service-token docs).
+  static void _checkAccess(http.StreamedResponse r) {
+    final code = r.statusCode;
+    if ((code >= 300 && code < 400) || code == 401 || code == 403) {
+      throw const AccessDeniedException(
+        'Cloudflare Access refused the service token. Check the Client ID '
+        'and Secret, that the token has not expired, and that the Access '
+        'application has a Service Auth policy for it.',
+      );
     }
   }
 

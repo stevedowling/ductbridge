@@ -27,34 +27,43 @@ says so. Setpoint and damper changes are debounced into one request.
 Phones get one column; tablets and desktop windows 840 px and wider show the
 controls next to the zones.
 
+## Connections
+
+- **Home**: ductbridge's address on your network (or over a VPN into it).
+- **Remote**: ductbridge published through a Cloudflare Tunnel and
+  protected by Cloudflare Access with a service token. Set up in Settings,
+  Remote access (or "Away from home?" on first launch); the Pi side is in
+  [INSTALL.md](../packaging/INSTALL.md#cloudflare-access-companion-app-only).
+
+Either or both. With both, polls try home first (3 s timeout), fall back
+to Cloudflare, and try home again every minute; the app bar shows a cloud
+while it is going through Cloudflare. A change that cannot reach home is
+resent through Cloudflare (it carries absolute values, so twice is
+harmless); a scene is not.
+
 ## Security
 
-- **v1 is direct only.** ductbridge's tablet API is plain HTTP with no
-  login, as the original tablet's was. The app refuses any address that is
+- ductbridge's tablet API is plain HTTP with no login, as the original
+  tablet's was. For the home connection the app refuses any address that is
   not on a private network (RFC 1918, carrier-grade NAT for VPNs such as
   Tailscale, link-local, loopback, IPv6 ULA). Host names are resolved and
-  every address must be private. To use it away from home, use a VPN into
-  your home network.
-- The check runs before every request, not only when the address is
-  entered, and the app connects to the address it checked, so a saved name
-  that later resolves to the internet gets nothing.
-- Redirects are never followed, replies are size-limited (2 MiB), and a
-  request that takes longer than 8 s is aborted.
-- The address is the only thing stored. Android backups are off.
-- Android allows cleartext HTTP (needed for the API); iOS allows only local
-  networking (`NSAllowsLocalNetworking`) and asks for local network access
-  on first use.
-
-## Roadmap: v2, remote access through Cloudflare Access
-
-ductbridge behind a Cloudflare Tunnel, protected by Cloudflare Access with a
-service token. The app sends `CF-Access-Client-Id` and
-`CF-Access-Client-Secret` on every request over HTTPS. The groundwork is in
-place: `Endpoint.headers` is sent with every request and redirects are not
-followed, so the token cannot leak to another host. Still to do: a second
-endpoint kind (HTTPS URL + token), token storage in the platform keystore
-(Keychain, Android Keystore, libsecret), and switching between home and
-remote automatically.
+  every address must be private. The check runs before every request, not
+  only when the address is entered, and the app connects to the address it
+  checked, so a saved name that later resolves to the internet gets nothing.
+- Remote is HTTPS only, with the usual certificate checks. The service
+  token (`CF-Access-Client-Id`, `CF-Access-Client-Secret`) is sent only to
+  the remote address, and is kept in the platform keystore: Keychain on
+  iOS (this device only, not synced), Android Keystore-backed storage, the
+  Secret Service on Linux (needs GNOME Keyring or KWallet running; without
+  one the app refuses to save it rather than store it in plain text).
+  Access refusing the token (a redirect, 401 or 403) is reported as such.
+  Revoke the token in Cloudflare if a device is lost.
+- Redirects are never followed (so the token cannot be sent anywhere else),
+  replies are size-limited (2 MiB), and a request that takes longer than
+  its timeout is aborted.
+- Android backups are off. Android allows cleartext HTTP (needed for the
+  home API); iOS allows only local networking (`NSAllowsLocalNetworking`)
+  over plain HTTP and asks for local network access on first use.
 
 ## Build
 
@@ -66,12 +75,13 @@ flutter pub get
 flutter test
 flutter run                      # a connected phone, emulator or Linux
 flutter build apk --release      # Android
-flutter build linux --release    # Linux (needs clang, cmake, ninja, libgtk-3-dev)
+flutter build linux --release    # Linux (needs clang, cmake, ninja, libgtk-3-dev, libsecret-1-dev)
 flutter build ios --release      # iOS (on a Mac, with your signing team set in Xcode)
 ```
 
 CI (`.github/workflows/app.yml`) checks formatting, analysis and tests, and
-builds a Linux bundle and an Android APK as artifacts. The iOS build there is a compile
+builds a Linux bundle and an Android APK as artifacts. Pushing an `app-v*`
+tag (e.g. `app-v1.1.0`) also attaches both to a GitHub release. The iOS build there is a compile
 check only; installing on an iPhone needs your own Apple developer signing.
 
 ### Android signing
@@ -100,13 +110,15 @@ To try it without hardware, run `ductbridge --simulate --http-bind
 
 ```
 lib/main.dart                 entry point
-lib/src/app.dart              app shell: saved address → connect or home
-lib/src/api/endpoint.dart     address parsing, private-network check
-lib/src/api/client.dart       getSystemData, setAircon, runScene
+lib/src/app.dart              app shell: saved connections → setup or home
+lib/src/api/endpoint.dart     home and Access endpoints, parsing, private check
+lib/src/api/client.dart       getSystemData, setAircon, runScene; Access errors
+lib/src/api/failover.dart     home first, Cloudflare as fallback
 lib/src/model/system.dart     tolerant parsing of getSystemData
 lib/src/state/controller.dart polling, optimistic changes, debounced sends
 lib/src/state/pending.dart    pending changes until ductbridge shows them
-lib/src/state/store.dart      saved address
+lib/src/state/store.dart      saved connections; token in the keystore
 lib/src/ui/                   screens and widgets
+tool/make_icon.py             regenerates the launcher icons
 test/                         unit and widget tests (fake ductbridge)
 ```

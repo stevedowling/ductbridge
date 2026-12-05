@@ -77,7 +77,7 @@ class FakeDuctbridge extends http.BaseClient {
   }
 }
 
-const testEndpoint = Endpoint(host: '192.168.1.20');
+const testEndpoint = LocalEndpoint(host: '192.168.1.20');
 
 DuctbridgeClient clientFor(FakeDuctbridge fake) =>
     DuctbridgeClient(testEndpoint, httpClient: fake);

@@ -1,56 +1,207 @@
 import 'dart:convert';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/endpoint.dart';
 
-/// Remembers which ductbridge to talk to.
-///
-/// v1 stores only the address, which is not secret. v2's Cloudflare Access
-/// service token must go in the platform keystore (Keychain, Android
-/// Keystore, libsecret), not here.
-abstract class EndpointStore {
-  Future<Endpoint?> load();
-  Future<void> save(Endpoint e);
-  Future<void> clear();
-}
+/// How to reach ductbridge: directly at home, through Cloudflare Access,
+/// or both (the app then picks per request; see `FailoverClient`).
+class ConnectionSettings {
+  const ConnectionSettings({this.home, this.remote});
 
-class PrefsEndpointStore implements EndpointStore {
-  PrefsEndpointStore([SharedPreferencesAsync? prefs])
-    : _prefs = prefs ?? SharedPreferencesAsync();
+  final LocalEndpoint? home;
+  final AccessEndpoint? remote;
 
-  static const _key = 'endpoint.v1';
-  final SharedPreferencesAsync _prefs;
+  bool get isEmpty => home == null && remote == null;
+
+  ConnectionSettings withHome(LocalEndpoint? e) =>
+      ConnectionSettings(home: e, remote: remote);
+
+  ConnectionSettings withRemote(AccessEndpoint? e) =>
+      ConnectionSettings(home: home, remote: e);
 
   @override
-  Future<Endpoint?> load() async {
-    final s = await _prefs.getString(_key);
-    if (s == null) return null;
+  bool operator ==(Object other) =>
+      other is ConnectionSettings &&
+      other.home == home &&
+      other.remote == remote;
+
+  @override
+  int get hashCode => Object.hash(home, remote);
+}
+
+/// Thrown when the platform keystore cannot store the service token (on
+/// Linux: no Secret Service, e.g. no GNOME Keyring or KWallet running).
+class SecretStoreException implements Exception {
+  const SecretStoreException(this.message);
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// Somewhere to keep secrets: the platform keystore in the app, memory in
+/// tests.
+abstract interface class SecretStore {
+  Future<String?> read(String key);
+  Future<void> write(String key, String value);
+  Future<void> delete(String key);
+}
+
+/// Keychain (iOS, this device only, never synced), Android Keystore-backed
+/// storage, or the Secret Service (libsecret) on Linux.
+class PlatformSecretStore implements SecretStore {
+  const PlatformSecretStore();
+
+  static const _storage = FlutterSecureStorage(
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.unlocked_this_device,
+    ),
+  );
+
+  @override
+  Future<String?> read(String key) => _storage.read(key: key);
+
+  @override
+  Future<void> write(String key, String value) =>
+      _storage.write(key: key, value: value);
+
+  @override
+  Future<void> delete(String key) => _storage.delete(key: key);
+}
+
+class MemorySecretStore implements SecretStore {
+  final Map<String, String> values = {};
+  bool broken = false;
+
+  @override
+  Future<String?> read(String key) async => values[key];
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (broken) throw StateError('no keyring');
+    values[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async => values.remove(key);
+}
+
+/// Remembers [ConnectionSettings].
+///
+/// The home address and the remote URL are plain preferences. The service
+/// token (Client ID and Secret) is only ever in the [SecretStore].
+abstract interface class SettingsStore {
+  Future<ConnectionSettings> load();
+  Future<void> saveHome(LocalEndpoint? e);
+
+  /// Throws [SecretStoreException] if the token cannot be stored.
+  Future<void> saveRemote(AccessEndpoint? e);
+}
+
+class PrefsSettingsStore implements SettingsStore {
+  PrefsSettingsStore({SharedPreferencesAsync? prefs, SecretStore? secrets})
+    : _prefs = prefs ?? SharedPreferencesAsync(),
+      _secrets = secrets ?? const PlatformSecretStore();
+
+  // v1 stored the home address under this key; kept as is.
+  static const _homeKey = 'endpoint.v1';
+  static const _remoteKey = 'remote.v1';
+  static const _tokenKey = 'remote.token.v1';
+
+  final SharedPreferencesAsync _prefs;
+  final SecretStore _secrets;
+
+  @override
+  Future<ConnectionSettings> load() async {
+    LocalEndpoint? home;
+    final h = await _prefs.getString(_homeKey);
+    if (h != null) home = LocalEndpoint.fromJson(_decode(h));
+
+    AccessEndpoint? remote;
+    final r = await _prefs.getString(_remoteKey);
+    if (r != null) {
+      final url = (_decode(r) as Map?)?['url'];
+      String? token;
+      try {
+        token = await _secrets.read(_tokenKey);
+      } on Object {
+        token = null;
+      }
+      final t = _decode(token ?? '');
+      if (url is String && t is Map) {
+        final id = t['id'];
+        final secret = t['secret'];
+        if (id is String && secret is String) {
+          remote = parseAccess(
+            url: url,
+            clientId: id,
+            clientSecret: secret,
+          ).endpoint;
+        }
+      }
+    }
+    return ConnectionSettings(home: home, remote: remote);
+  }
+
+  @override
+  Future<void> saveHome(LocalEndpoint? e) => e == null
+      ? _prefs.remove(_homeKey)
+      : _prefs.setString(_homeKey, jsonEncode(e));
+
+  @override
+  Future<void> saveRemote(AccessEndpoint? e) async {
+    if (e == null) {
+      await _prefs.remove(_remoteKey);
+      try {
+        await _secrets.delete(_tokenKey);
+      } on Object {
+        // Nothing stored, or no keystore: either way nothing to remove.
+      }
+      return;
+    }
     try {
-      return Endpoint.fromJson(jsonDecode(s));
+      await _secrets.write(
+        _tokenKey,
+        jsonEncode({'id': e.clientId, 'secret': e.clientSecret}),
+      );
+    } on Object {
+      throw const SecretStoreException(
+        'Could not store the token securely. On Linux this needs a keyring '
+        '(GNOME Keyring or KWallet) running.',
+      );
+    }
+    await _prefs.setString(_remoteKey, jsonEncode({'url': '${e.origin}'}));
+  }
+
+  static Object? _decode(String s) {
+    try {
+      return jsonDecode(s);
     } on FormatException {
       return null;
     }
   }
-
-  @override
-  Future<void> save(Endpoint e) => _prefs.setString(_key, jsonEncode(e));
-
-  @override
-  Future<void> clear() => _prefs.remove(_key);
 }
 
-class MemoryEndpointStore implements EndpointStore {
-  MemoryEndpointStore([this.endpoint]);
+class MemorySettingsStore implements SettingsStore {
+  MemorySettingsStore([this.settings = const ConnectionSettings()]);
 
-  Endpoint? endpoint;
-
-  @override
-  Future<Endpoint?> load() async => endpoint;
+  ConnectionSettings settings;
+  bool secretsBroken = false;
 
   @override
-  Future<void> save(Endpoint e) async => endpoint = e;
+  Future<ConnectionSettings> load() async => settings;
 
   @override
-  Future<void> clear() async => endpoint = null;
+  Future<void> saveHome(LocalEndpoint? e) async =>
+      settings = settings.withHome(e);
+
+  @override
+  Future<void> saveRemote(AccessEndpoint? e) async {
+    if (e != null && secretsBroken) {
+      throw const SecretStoreException('Could not store the token securely.');
+    }
+    settings = settings.withRemote(e);
+  }
 }

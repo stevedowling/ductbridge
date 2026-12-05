@@ -4,26 +4,39 @@ import 'dart:io';
 const int defaultPort = 2025;
 
 /// Where a ductbridge lives, and how to reach it.
+sealed class Endpoint {
+  const Endpoint();
+
+  /// The base URI requests are built on.
+  Uri get baseUri;
+
+  /// Headers sent with every request.
+  Map<String, String> get headers;
+
+  /// Short form for the user, e.g. "192.168.1.20" or "aircon.example.com".
+  String get label;
+}
+
+/// ductbridge on the local network (or over a VPN into it), reached
+/// directly over plain HTTP.
 ///
-/// v1 talks plain HTTP to ductbridge's tablet API on the local network
-/// (or over a VPN into it). That API has no login and no encryption, so
-/// [Endpoint] only accepts hosts that are on a private network; remote
-/// access through Cloudflare Access (HTTPS plus service-token headers) is
-/// planned for v2 and will add a second kind of endpoint here.
-class Endpoint {
-  const Endpoint({required this.host, this.port = defaultPort});
+/// ductbridge's tablet API has no login and no encryption, so the client
+/// only talks to a [LocalEndpoint] that resolves to a private address
+/// ([resolvePrivate]); for access from anywhere, see [AccessEndpoint].
+final class LocalEndpoint extends Endpoint {
+  const LocalEndpoint({required this.host, this.port = defaultPort});
 
   final String host;
   final int port;
 
-  /// The base URI requests are built on.
+  @override
   Uri get baseUri => Uri(scheme: 'http', host: host, port: port);
 
-  /// Headers sent with every request. Empty for direct access; v2 adds the
-  /// Cloudflare Access service-token headers here.
+  @override
   Map<String, String> get headers => const {};
 
   /// "host" or "host:port" as the user would type it back.
+  @override
   String get label {
     final h = host.contains(':') ? '[$host]' : host;
     return port == defaultPort ? h : '$h:$port';
@@ -31,29 +44,149 @@ class Endpoint {
 
   Map<String, Object> toJson() => {'host': host, 'port': port};
 
-  static Endpoint? fromJson(Object? json) {
+  static LocalEndpoint? fromJson(Object? json) {
     if (json is! Map) return null;
     final host = json['host'];
     final port = json['port'];
     if (host is! String || port is! int) return null;
     // Through the label, so an IPv6 host keeps its brackets and its port.
-    return parseAddress(Endpoint(host: host, port: port).label).endpoint;
+    return parseAddress(LocalEndpoint(host: host, port: port).label).endpoint;
   }
 
   @override
   bool operator ==(Object other) =>
-      other is Endpoint && other.host == host && other.port == port;
+      other is LocalEndpoint && other.host == host && other.port == port;
 
   @override
   int get hashCode => Object.hash(host, port);
 }
 
+/// ductbridge published through a Cloudflare Tunnel and protected by
+/// Cloudflare Access, reached over HTTPS with a service token.
+///
+/// Every request carries the token in the `CF-Access-Client-Id` and
+/// `CF-Access-Client-Secret` headers (Cloudflare's service-token docs). The
+/// Access policy must use the Service Auth action. Only HTTPS origins are
+/// accepted, and the client never follows redirects, so the token only
+/// ever goes to [origin].
+final class AccessEndpoint extends Endpoint {
+  AccessEndpoint({
+    required this.origin,
+    required this.clientId,
+    required this.clientSecret,
+  }) : assert(origin.scheme == 'https');
+
+  /// `https://host[:port]`, no path.
+  final Uri origin;
+  final String clientId;
+  final String clientSecret;
+
+  @override
+  Uri get baseUri => origin;
+
+  @override
+  Map<String, String> get headers => {
+    'CF-Access-Client-Id': clientId,
+    'CF-Access-Client-Secret': clientSecret,
+  };
+
+  @override
+  String get label =>
+      origin.hasPort ? '${origin.host}:${origin.port}' : origin.host;
+
+  @override
+  bool operator ==(Object other) =>
+      other is AccessEndpoint &&
+      other.origin == origin &&
+      other.clientId == clientId &&
+      other.clientSecret == clientSecret;
+
+  @override
+  int get hashCode => Object.hash(origin, clientId, clientSecret);
+}
+
+/// Reads the remote-access form. Returns the endpoint or an error per
+/// field (`url`, `id`, `secret`).
+({AccessEndpoint? endpoint, Map<String, String> errors}) parseAccess({
+  required String url,
+  required String clientId,
+  required String clientSecret,
+}) {
+  final errors = <String, String>{};
+  Uri? origin;
+  var u = url.trim();
+  if (u.isEmpty) {
+    errors['url'] = 'Enter the address Cloudflare publishes ductbridge on';
+  } else {
+    if (!u.contains('://')) u = 'https://$u';
+    final parsed = Uri.tryParse(u);
+    if (parsed == null || parsed.host.isEmpty) {
+      errors['url'] = 'Not a valid address';
+    } else if (parsed.scheme != 'https') {
+      errors['url'] =
+          'Must be https:// (the token must never travel unencrypted)';
+    } else if (parsed.userInfo.isNotEmpty ||
+        parsed.hasQuery ||
+        parsed.hasFragment ||
+        (parsed.path.isNotEmpty && parsed.path != '/')) {
+      errors['url'] = 'Use just the address, e.g. https://aircon.example.com';
+    } else if (InternetAddress.tryParse(parsed.host) case final ip?
+        when isPrivateAddress(ip)) {
+      errors['url'] =
+          'That is a home-network address; use it as the home address';
+    } else {
+      origin = Uri(
+        scheme: 'https',
+        host: parsed.host.toLowerCase(),
+        port: parsed.hasPort && parsed.port != 443 ? parsed.port : null,
+      );
+    }
+  }
+  final id = cleanToken(clientId, 'CF-Access-Client-Id');
+  final secret = cleanToken(clientSecret, 'CF-Access-Client-Secret');
+  if (id.isEmpty) {
+    errors['id'] = 'Enter the service token\'s Client ID';
+  } else if (!_tokenChars.hasMatch(id)) {
+    errors['id'] = 'Unexpected characters; paste the Client ID as shown';
+  }
+  if (secret.isEmpty) {
+    errors['secret'] = 'Enter the service token\'s Client Secret';
+  } else if (!_tokenChars.hasMatch(secret)) {
+    errors['secret'] =
+        'Unexpected characters; paste the Client Secret as shown';
+  }
+  if (errors.isNotEmpty || origin == null) {
+    return (endpoint: null, errors: errors);
+  }
+  return (
+    endpoint: AccessEndpoint(
+      origin: origin,
+      clientId: id,
+      clientSecret: secret,
+    ),
+    errors: errors,
+  );
+}
+
+/// Header values: visible ASCII only, so nothing can break out of a header.
+final _tokenChars = RegExp(r'^[\x21-\x7e]{1,256}$');
+
+/// Trims a pasted token, and a leading "Header-Name:" if it was pasted
+/// along (Cloudflare shows the token as ready-made header lines).
+String cleanToken(String s, String header) {
+  var t = s.trim();
+  if (t.toLowerCase().startsWith('${header.toLowerCase()}:')) {
+    t = t.substring(header.length + 1).trim();
+  }
+  return t;
+}
+
 /// The result of reading what the user typed into the address field.
 class ParsedAddress {
-  const ParsedAddress.ok(Endpoint this.endpoint) : error = null;
+  const ParsedAddress.ok(LocalEndpoint this.endpoint) : error = null;
   const ParsedAddress.error(String this.error) : endpoint = null;
 
-  final Endpoint? endpoint;
+  final LocalEndpoint? endpoint;
   final String? error;
 }
 
@@ -120,7 +253,7 @@ ParsedAddress parseAddress(String input) {
       }
     }
   }
-  return ParsedAddress.ok(Endpoint(host: host, port: port));
+  return ParsedAddress.ok(LocalEndpoint(host: host, port: port));
 }
 
 int? _port(String s) {
@@ -172,7 +305,7 @@ const String _publicError =
 /// The client connects to the returned address, not the name, so the name
 /// cannot change to a public address between the check and the request.
 Future<({InternetAddress? address, String? error})> resolvePrivate(
-  Endpoint e, {
+  LocalEndpoint e, {
   Resolver resolve = systemResolver,
 }) async {
   final ip = InternetAddress.tryParse(e.host);
@@ -199,6 +332,6 @@ Future<({InternetAddress? address, String? error})> resolvePrivate(
 
 /// [resolvePrivate]'s error message, or null when [e] is fine.
 Future<String?> checkPrivate(
-  Endpoint e, {
+  LocalEndpoint e, {
   Resolver resolve = systemResolver,
 }) async => (await resolvePrivate(e, resolve: resolve)).error;
