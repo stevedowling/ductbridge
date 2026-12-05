@@ -204,6 +204,29 @@ pub fn route(
             body["settings"] = crate::settings::get(&handle.app().1);
             (200, body.to_string())
         }
+        "/ductbridge/pairing" => (200, handle.pairing_status(Instant::now()).to_string()),
+        p @ ("/ductbridge/pairStart" | "/ductbridge/pairConfirm" | "/ductbridge/pairCancel") => {
+            let now = Instant::now();
+            let r = match p {
+                "/ductbridge/pairStart" => api::query_param(&req.query, "zone")
+                    .and_then(|z| z.parse::<u8>().ok())
+                    .filter(|z| (1..=crate::registers::MAX_ZONES).contains(z))
+                    .ok_or_else(|| "zone must be 1-10".to_string())
+                    .and_then(|z| handle.pairing_start(z, now)),
+                "/ductbridge/pairConfirm" => handle.pairing_confirm(now),
+                _ => {
+                    handle.pairing_cancel();
+                    Ok(())
+                }
+            };
+            let name = &p["/ductbridge/".len()..];
+            if let Err(e) = &r {
+                log_warn!("{name} refused: {e}");
+            }
+            let mut body = api::ack(name, &r);
+            body["pairing"] = handle.pairing_status(now);
+            (200, body.to_string())
+        }
         "/ductbridge/status" => {
             let st = handle.snapshot();
             let body = json!({
@@ -531,6 +554,22 @@ mod tests {
         );
         assert_eq!(d["ack"], false, "{d}");
         assert_eq!(d["settings"]["mySleepSaver"]["end"], "07:15", "unchanged");
+        // Sensor pairing (web app).
+        let (_, d) = get(addr, "/ductbridge/pairing");
+        assert_eq!(
+            (d["state"].as_str(), d["available"].as_bool()),
+            (Some("idle"), Some(true)),
+            "{d}"
+        );
+        let (_, d) = get(addr, "/ductbridge/pairStart?zone=11");
+        assert_eq!(d["ack"], false, "{d}");
+        let (_, d) = get(addr, "/ductbridge/pairStart?zone=1");
+        assert_eq!(d["ack"], true, "{d}");
+        assert_eq!(d["pairing"]["state"], "waiting");
+        let (_, d) = get(addr, "/ductbridge/pairConfirm");
+        assert_eq!(d["ack"], false, "nothing found yet: {d}");
+        let (_, d) = get(addr, "/ductbridge/pairCancel");
+        assert_eq!(d["pairing"]["state"], "idle", "{d}");
     }
 
     #[test]

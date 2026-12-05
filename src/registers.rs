@@ -359,10 +359,94 @@ pub fn firmware_ack(announcement: &Record) -> Record {
     }
 }
 
+/// Register 12 from the box: a wireless sensor asks to pair (aa_interop
+/// `04-registers.md` and `07-flows.md`): sensor uid (bytes 0–2), info byte
+/// (bit 6 = pair button pressed), sensor major revision (byte 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SensorPairing {
+    /// 24-bit sensor uid.
+    pub sensor: u32,
+    pub info: u8,
+    pub major_rev: u8,
+}
+
+impl SensorPairing {
+    pub const REG: u8 = 0x12;
+    /// Info byte bit: the sensor's pair button was pressed.
+    pub const PAIR_BIT: u8 = 0x40;
+
+    pub fn decode(r: &Record) -> Option<SensorPairing> {
+        if r.register != Self::REG || r.dest == DEST_CB {
+            return None;
+        }
+        let p = r.payload;
+        Some(SensorPairing {
+            sensor: u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]),
+            info: p[3],
+            major_rev: p[4],
+        })
+    }
+
+    /// A pairing request the tablet acts on: pair bit set, uid not zero
+    /// (the original tablet ignores a zero uid).
+    pub fn is_request(&self) -> bool {
+        self.info & Self::PAIR_BIT != 0 && self.sensor != 0
+    }
+}
+
+/// Register 12 write: attach sensor `sensor` (24-bit, never 0) to `zone`,
+/// with the unit's own type and id.
+pub fn sensor_attach(unit_type: u8, uid: u32, sensor: u32, zone: u8) -> Record {
+    debug_assert!(sensor != 0 && sensor <= 0xff_ffff);
+    Record {
+        unit_type,
+        dest: DEST_CB,
+        uid,
+        register: SensorPairing::REG,
+        payload: [
+            (sensor >> 16) as u8,
+            (sensor >> 8) as u8,
+            sensor as u8,
+            zone,
+            0,
+            0,
+            0,
+        ],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::record::UNIT_AIRCON;
+
+    #[test]
+    fn sensor_pairing_matches_the_spec_example() {
+        // aa_interop 07-flows.md / 08-examples.md: sensor 01613d asks to
+        // pair; the tablet attaches it to zone 1.
+        let r = Record::parse("0703abcde1201613d400e0000").unwrap();
+        let p = SensorPairing::decode(&r).unwrap();
+        assert_eq!((p.sensor, p.info, p.major_rev), (0x01613d, 0x40, 0x0e));
+        assert!(p.is_request());
+        assert_eq!(
+            sensor_attach(0x07, 0xabcde, p.sensor, 1).to_string(),
+            "0701abcde1201613d01000000"
+        );
+        assert_eq!(
+            sensor_attach(0x08, 0xabcde, p.sensor, 3).to_string(),
+            "0801abcde1201613d03000000"
+        );
+        // No pair bit, or uid 000000: not a request.
+        let no_bit = Record::parse("0703abcde1201613d000e0000").unwrap();
+        assert!(!SensorPairing::decode(&no_bit).unwrap().is_request());
+        let zero = Record::parse("0703abcde1200000040000000").unwrap();
+        assert!(!SensorPairing::decode(&zero).unwrap().is_request());
+        // Our own write (dest 01) and other registers are not decoded.
+        let w = Record::parse("0701abcde1201613d01000000").unwrap();
+        assert_eq!(SensorPairing::decode(&w), None);
+        let other = Record::parse("0703abcde0501010330000100").unwrap();
+        assert_eq!(SensorPairing::decode(&other), None);
+    }
 
     fn rec(s: &str) -> Record {
         Record::parse(s).unwrap()

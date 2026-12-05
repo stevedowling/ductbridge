@@ -122,6 +122,8 @@ pub struct BusState {
     /// Local time, set by the daemon every second; `None` while the clock
     /// is not synchronised.
     pub local: Option<crate::features::Local>,
+    /// Wireless sensor pairing in progress (web app, register boxes).
+    pub pairing: crate::pairing::Pairing,
     pub stats: Stats,
 }
 
@@ -217,6 +219,7 @@ impl BusState {
             legacy: false,
             auto_fan_unsupported: false,
             local: None,
+            pairing: crate::pairing::Pairing::default(),
             stats: Stats::default(),
         }
     }
@@ -264,6 +267,13 @@ impl BusState {
             self.pending.remove(&key);
         }
         self.registers.insert(key, r);
+        if let Some((zone, sensor)) = self.pairing.observe(&r, self.unit, now) {
+            // A sensor serves one zone.
+            let uid = crate::pairing::uid_hex(sensor);
+            self.app.paired_sensors.retain(|_, u| *u != uid);
+            self.app.paired_sensors.insert(zone, uid);
+            self.app_version += 1;
+        }
         true
     }
 }
@@ -386,6 +396,43 @@ impl Handle {
             log_info!("{line}");
         }
         Ok(())
+    }
+
+    /// Sensor pairing status for the web app (times out stale steps).
+    pub fn pairing_status(&self, now: Instant) -> serde_json::Value {
+        let mut st = lock(&self.state);
+        st.pairing.expire(now);
+        crate::pairing::status(&st)
+    }
+
+    /// Start waiting for a sensor to pair with `zone`.
+    pub fn pairing_start(&self, zone: u8, now: Instant) -> Result<(), String> {
+        crate::pairing::start(&mut lock(&self.state), zone, now)
+    }
+
+    /// Attach the sensor that asked to pair to its zone (register 12 write).
+    pub fn pairing_confirm(&self, now: Instant) -> Result<(), String> {
+        lock(&self.state).pairing.expire(now);
+        let mut next = None;
+        self.submit(now, |st| {
+            let (w, n) = crate::pairing::attach_write(st, now)?;
+            log_info!(
+                "sensor pairing: API write: {} (experimental, unverified on hardware)",
+                crate::describe(&w)
+            );
+            next = Some(n);
+            Ok(vec![w].into())
+        })
+        .map_err(|e| e.to_string())?;
+        if let Some(n) = next {
+            lock(&self.state).pairing = n;
+        }
+        Ok(())
+    }
+
+    /// Stop any pairing in progress.
+    pub fn pairing_cancel(&self) {
+        lock(&self.state).pairing = crate::pairing::Pairing::Idle;
     }
 
     /// Compute a plan from the current state and apply it, all under one

@@ -49,6 +49,7 @@ src/state.rs      persisted tablet-side state (names, timers, features), atomic 
 src/features.rs   timers, climate control, MyAuto, quiet night (pure: snapshot+time → Plan)
 src/sim.rs        simulated control box (pure SimBox + SimLink) for --simulate
 src/probe.rs      read-only probe of a legacy XML box (--probe FILE; pure + scrub)
+src/pairing.rs    wireless sensor pairing via register 12 (web app, register boxes; pure)
 src/scenes.rs     scenes (myScenes): add/edit/delete via /setScene, kept in the state file
 src/settings.rs   ductbridge's own settings (MySleep$aver, MyFan) for the web app (pure)
 src/web.rs        web app at /ductbridge/ (embedded src/web/index.html) and its login
@@ -135,7 +136,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 195 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 201 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -413,6 +414,22 @@ control must not depend on the internet).
   transition is in progress. Saved/transition payloads are range-checked
   on load (invalid ones discarded).
 
+- Sensor pairing (experimental, aa_interop register 12, issue 13): web
+  app only (the box tells only the tablet when a sensor asks to pair, so
+  phone `setZoneSensor` stays unsupported). `GET /ductbridge/pairing`
+  (status), `pairStart?zone=N`, `pairConfirm`, `pairCancel`, behind the
+  login. Refused on legacy XML boxes, in listen-only mode and before
+  Steady. Steps (each times out after 2 min): waiting → a register 12
+  record from the primary unit with the pair bit (0x40) and a non-zero
+  uid → found (user confirms) → attach write `TT 01 unit 12 <uid> <zone>
+  000000` through `Handle::submit` → attaching → the zone's 03 reports a
+  sensor type and a temperature → done; the uid is kept in
+  `AppState::paired_sensors` (zone → 6 hex; a uid moves zones; the box
+  cannot report it back). Never writes uid 000000 (spec: pair by zone;
+  other notes: detach) and never clears the sensor from other zones. The
+  simulator offers sensor 01613d every 20 s while a zone has no sensor
+  and applies its attach.
+
 ### Legacy XML transport
 
 `src/legacy.rs`, driven by `Session` once the box turns out to be legacy:
@@ -486,6 +503,9 @@ Each logs a line containing "unverified" when it acts.
   tablet's `getSystemData` info block and a `ductbridge-monitor` capture of
   register 02 with ductbridge's `unitType`, `activationCodeStatus`,
   `dbFWRevMajor/Minor` (INSTALL.md "Newer control boxes").
+- Sensor pairing (register boxes, `src/pairing.rs`, web app Sensors tab):
+  the box's register 12 request arrives while waiting, the attach write
+  is accepted, and the zone's 03 then reports the sensor.
 - Scenes: the app's add/edit/run requests are `setLightScene`/
   `runLightScene` as implemented, and MyWelcome/MyGoodbye stay visible with
   saved custom scenes listed; a scene timer starts it on its days; the stop time turns the
