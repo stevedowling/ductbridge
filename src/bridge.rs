@@ -135,6 +135,8 @@ pub struct Plan {
     pub app: Option<AppState>,
     /// Lines to log at info level once the plan is applied.
     pub log: Vec<String>,
+    /// Lines to log at warn level once the plan is applied.
+    pub warnings: Vec<String>,
 }
 
 impl From<Vec<Record>> for Plan {
@@ -378,7 +380,12 @@ impl Handle {
         F: FnOnce(&BusState) -> Result<Plan, String>,
     {
         let mut st = lock(&self.state);
-        let Plan { writes, app, log } = plan(&st).map_err(SubmitError::Rejected)?;
+        let Plan {
+            writes,
+            app,
+            log,
+            warnings,
+        } = plan(&st).map_err(SubmitError::Rejected)?;
         let err = |e| Err(SubmitError::Write(e));
         if st.mode == TxMode::ListenOnly {
             return err(WriteError::ListenOnly);
@@ -413,6 +420,9 @@ impl Handle {
         }
         for line in log {
             log_info!("{line}");
+        }
+        for line in warnings {
+            log_warn!("{line}");
         }
         Ok(())
     }

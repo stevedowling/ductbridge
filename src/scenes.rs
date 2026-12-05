@@ -31,7 +31,7 @@ use serde_json::{Map, Value};
 use std::time::Instant;
 
 use crate::bridge::{BusState, Plan};
-use crate::registers::ZoneState;
+use crate::registers::{ZoneState, MAX_SET_TEMP, MAX_ZONES, MIN_SET_TEMP};
 use crate::state::sanitize_name;
 
 /// Most scenes kept.
@@ -83,8 +83,102 @@ fn id_valid(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// `GET /setScene?json={scene}`: add or update a scene by `id`, merging the
-/// fields sent over the stored ones; `name: ""` deletes it.
+/// The app's built-in scenes. The official app always shows MyWelcome and
+/// MyGoodbye as fixed buttons, so it sends these ids even when nothing is
+/// stored. None is created up front; saving one creates it from what the app
+/// sends; running one that is not stored does nothing; deleting or renaming
+/// one is refused.
+const BUILT_IN: [(&str, &str); 5] = [
+    ("s0", "MyUndo"),
+    ("s1", "MyWelcome"),
+    ("s2", "MyGoodbye"),
+    ("s3", "MyEco"),
+    ("s4", "MySunset"),
+];
+
+fn built_in_name(id: &str) -> Option<&'static str> {
+    BUILT_IN.iter().find(|(i, _)| *i == id).map(|(_, n)| *n)
+}
+
+/// Format-only checks of a scene's aircon settings on save: types and
+/// ranges, as `setAircon` would accept them. Whether this system can take
+/// them (zones, sensors) is decided when the scene runs.
+fn check_aircons(v: &Value) -> Result<(), String> {
+    let ac = v.as_object().ok_or("aircons must be an object")?;
+    for (key, ac1) in ac {
+        let ac1 = ac1
+            .as_object()
+            .ok_or_else(|| format!("aircons.{key} must be an object"))?;
+        if let Some(info) = ac1.get("info") {
+            let info = info.as_object().ok_or("aircon info must be an object")?;
+            for (k, val) in info {
+                let s = val.as_str();
+                let ok = match k.as_str() {
+                    "state" => matches!(s, Some("on" | "off")),
+                    "mode" => matches!(
+                        s,
+                        Some("cool" | "heat" | "vent" | "dry" | "auto" | "myauto")
+                    ),
+                    "fan" => matches!(s, Some("low" | "medium" | "high" | "auto" | "autoAA")),
+                    "setTemp" => val
+                        .as_f64()
+                        .is_some_and(|t| (MIN_SET_TEMP as f64..=MAX_SET_TEMP as f64).contains(&t)),
+                    "myZone" => val.as_u64().is_some_and(|z| z <= MAX_ZONES as u64),
+                    "freshAirStatus" | "freshAir" => matches!(s, Some("none" | "off" | "on")),
+                    // Other fields are stored but not applied.
+                    _ => true,
+                };
+                if !ok {
+                    return Err(format!("scene aircon {k} {val} invalid"));
+                }
+            }
+        }
+        if let Some(zones) = ac1.get("zones") {
+            let zones = zones.as_object().ok_or("scene zones must be an object")?;
+            for (zk, z) in zones {
+                let n = zk.strip_prefix('z').and_then(|n| n.parse::<u8>().ok());
+                if !n.is_some_and(|n| (1..=MAX_ZONES).contains(&n)) {
+                    return Err(format!("scene zone {zk:?} invalid"));
+                }
+                let z = z
+                    .as_object()
+                    .ok_or_else(|| format!("scene zone {zk} must be an object"))?;
+                for (k, val) in z {
+                    let ok = match k.as_str() {
+                        "state" => matches!(val.as_str(), Some("open" | "close")),
+                        "value" => val.as_u64().is_some_and(|p| p <= 100),
+                        "setTemp" => val.as_f64().is_some_and(|t| {
+                            (MIN_SET_TEMP as f64..=MAX_SET_TEMP as f64).contains(&t)
+                        }),
+                        _ => true,
+                    };
+                    if !ok {
+                        return Err(format!("scene zone {zk} {k} {val} invalid"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Store `freshAir` (sent by some app versions) as `freshAirStatus`.
+fn normalize_fresh_air(aircons: &mut Value) {
+    let Some(ac) = aircons.as_object_mut() else {
+        return;
+    };
+    for ac1 in ac.values_mut() {
+        if let Some(info) = ac1.get_mut("info").and_then(Value::as_object_mut) {
+            if let Some(v) = info.remove("freshAir") {
+                info.entry("freshAirStatus").or_insert(v);
+            }
+        }
+    }
+}
+
+/// `GET /setScene?json={scene}` (or `/setLightScene`, which the official app
+/// uses): add or update a scene by `id`, merging the fields sent over the
+/// stored ones; `name: ""` deletes it.
 pub fn set_scene(query: &str, st: &BusState, now: Instant) -> Result<Plan, String> {
     let req = crate::api::json_param(query)?;
     let fields = req.as_object().ok_or("scene must be a JSON object")?;
@@ -103,6 +197,19 @@ pub fn set_scene(query: &str, st: &BusState, now: Instant) -> Result<Plan, Strin
     let scenes = &mut app.scenes;
 
     let name = fields.get("name");
+    let built_in = built_in_name(&id);
+    if let Some(default) = built_in {
+        match name.and_then(Value::as_str) {
+            Some("") => return Err(format!("built-in scene {id} ({default}) cannot be deleted")),
+            Some(n) if n.trim() != default => {
+                return Err(format!("built-in scene {id} ({default}) cannot be renamed"))
+            }
+            _ => {}
+        }
+    }
+    if let Some(a) = fields.get("aircons") {
+        check_aircons(a)?;
+    }
     if name.and_then(Value::as_str) == Some("") {
         if scenes.scenes.remove(&id).is_none() {
             return Err(format!("no scene {id}"));
@@ -128,6 +235,12 @@ pub fn set_scene(query: &str, st: &BusState, now: Instant) -> Result<Plan, Strin
         if k != "runNow" {
             scene.insert(k.clone(), v.clone());
         }
+    }
+    if let Some(a) = scene.get_mut("aircons") {
+        normalize_fresh_air(a);
+    }
+    if let Some(default) = built_in {
+        scene.insert("name".into(), Value::String(default.into()));
     }
     match scene.get("name") {
         Some(Value::String(n)) => {
@@ -172,12 +285,32 @@ pub fn set_scene(query: &str, st: &BusState, now: Instant) -> Result<Plan, Strin
     Ok(plan)
 }
 
-/// `GET /runScene?json="<id>"` (the id quoted, possibly escaped).
+/// `GET /runScene?json="<id>"` (the id quoted, possibly escaped), or
+/// `GET /runLightScene?json={scene}` (what the official app sends: the scene
+/// object; only its `id` is used).
 pub fn run_scene(query: &str, st: &BusState, now: Instant) -> Result<Plan, String> {
-    let id = crate::api::query_param(query, "json")
-        .unwrap_or_default()
-        .replace(['"', '\\'], "");
-    run(st, id.trim(), now)
+    let id = match crate::api::json_param(query) {
+        Ok(Value::Object(m)) => m
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("scene id missing")?
+            .to_string(),
+        _ => crate::api::query_param(query, "json")
+            .unwrap_or_default()
+            .replace(['"', '\\'], ""),
+    };
+    let id = id.trim();
+    if !st.app.scenes.scenes.contains_key(id) {
+        if let Some(name) = built_in_name(id) {
+            return Ok(Plan {
+                log: vec![format!(
+                    "built-in scene {id} ({name}) is not set up: nothing to run"
+                )],
+                ..Plan::default()
+            });
+        }
+    }
+    run(st, id, now)
 }
 
 /// Does zone `n` exist and have a temperature sensor, per the box?
@@ -269,10 +402,9 @@ pub fn run(st: &BusState, id: &str, now: Instant) -> Result<Plan, String> {
     let mut plan = crate::api::set_aircon(&format!("json={req}"), st, now)?;
     let name = scene.get("name").and_then(Value::as_str).unwrap_or(id);
     plan.log.push(format!("scene {id} ({name}) run"));
-    if !skipped.is_empty() {
-        plan.log.push(format!(
-            "scene {id}: left out what this system cannot take: {}",
-            skipped.join(", ")
+    for what in skipped {
+        plan.warnings.push(format!(
+            "scene {id}: left out {what}: this system cannot take it"
         ));
     }
     let mut app = plan.app.take().unwrap_or_else(|| st.app.clone());
@@ -473,10 +605,10 @@ mod tests {
             (r#"{"name":"x"}"#, "id missing"),
             (r#"{"id":"x1","name":"x"}"#, "invalid"),
             (r#"{"id":"s 1","name":"x"}"#, "invalid"),
-            (r#"{"id":"s1"}"#, "needs a name"),
-            (r#"{"id":"s1","name":"   "}"#, "name"),
+            (r#"{"id":"s5"}"#, "needs a name"),
+            (r#"{"id":"s5","name":"   "}"#, "name"),
             (
-                r#"{"id":"s1","name":"0123456789012345678901234567890123"}"#,
+                r#"{"id":"s5","name":"0123456789012345678901234567890123"}"#,
                 "name",
             ),
             (r#"[1]"#, "object"),
@@ -486,7 +618,7 @@ mod tests {
         }
         let mut s = st();
         for n in 0..MAX_SCENES {
-            s = set(&s, &format!(r#"{{"id":"s{n}","name":"n{n}"}}"#)).unwrap();
+            s = set(&s, &format!(r#"{{"id":"sc{n}","name":"n{n}"}}"#)).unwrap();
         }
         assert!(set(&s, r#"{"id":"sx","name":"one too many"}"#).is_err());
     }
@@ -522,10 +654,9 @@ mod tests {
                 "0701abcde030264002a000000",
             ]
         );
-        assert!(p
-            .log
-            .iter()
-            .any(|l| l.contains("MyZone 1") && l.contains("zone 5")));
+        // Left-out settings are warnings, one each.
+        assert!(p.warnings.iter().any(|l| l.contains("MyZone 1")));
+        assert!(p.warnings.iter().any(|l| l.contains("zone 5")));
         assert!(p.log.iter().any(|l| l.contains("run")));
         // Stop time later today: scheduled.
         assert_eq!(p.app.unwrap().scene_stop, Some(480));
@@ -567,8 +698,8 @@ mod tests {
             .unwrap()
             .contains_key("runNow"));
         // A scene with nothing to apply is refused, not run empty.
-        let s = set(&ready(), r#"{"id":"s2","name":"empty"}"#).unwrap();
-        assert!(run(&s, "s2", Instant::now()).is_err());
+        let s = set(&ready(), r#"{"id":"s7","name":"empty"}"#).unwrap();
+        assert!(run(&s, "s7", Instant::now()).is_err());
     }
 
     fn apply(s: &BusState, p: Plan) -> BusState {
@@ -632,6 +763,77 @@ mod tests {
         let p = tick(&s, t);
         assert!(p.writes.is_empty());
         assert_eq!(p.app.unwrap().scene_stop, None);
+    }
+
+    #[test]
+    fn built_in_scenes() {
+        let t = Instant::now();
+        // Running an unstored built-in (the app always shows MyWelcome):
+        // succeeds, does nothing.
+        let p = run_scene(&q(r#"{"id":"s1","name":"MyWelcome"}"#), &ready(), t).unwrap();
+        assert!(p.writes.is_empty() && p.app.is_none());
+        assert!(p.log[0].contains("not set up"));
+        // A custom id that is not stored is still an error.
+        assert!(run_scene(&q(r#"{"id":"s99"}"#), &ready(), t).is_err());
+
+        // Saving s2 creates it from what the app sends, with its own name.
+        let s = set(
+            &ready(),
+            r#"{"id":"s2","aircons":{"ac1":{"info":{"state":"off"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(s.app.scenes.scenes["s2"]["name"], "MyGoodbye");
+        assert_eq!(s.app.scenes.scenes_order, ["s2"]);
+        // Its own name is accepted; deleting or renaming is refused.
+        assert!(set(&s, r#"{"id":"s2","name":"MyGoodbye","startTime":60}"#).is_ok());
+        let e = set(&s, r#"{"id":"s2","name":""}"#).unwrap_err();
+        assert!(e.contains("cannot be deleted"), "{e}");
+        let e = set(&s, r#"{"id":"s2","name":"Bye"}"#).unwrap_err();
+        assert!(e.contains("cannot be renamed"), "{e}");
+        // Running the stored s2 applies it.
+        let p = run_scene(&q(r#"{"id":"s2","name":"MyGoodbye"}"#), &s, t).unwrap();
+        assert_eq!(p.writes.len(), 1);
+    }
+
+    #[test]
+    fn aircons_are_format_checked_on_save() {
+        for (aircons, bad) in [
+            (r#"{"ac1":{"info":{"setTemp":40}}}"#, "setTemp"),
+            (r#"{"ac1":{"info":{"mode":"turbo"}}}"#, "mode"),
+            (r#"{"ac1":{"info":{"fan":3}}}"#, "fan"),
+            (r#"{"ac1":{"info":{"myZone":11}}}"#, "myZone"),
+            (r#"{"ac1":{"zones":{"z01":{"value":120}}}}"#, "value"),
+            (r#"{"ac1":{"zones":{"z11":{"state":"open"}}}}"#, "z11"),
+            (r#"{"ac1":{"zones":{"z01":{"state":"ajar"}}}}"#, "state"),
+            (r#"[]"#, "object"),
+        ] {
+            let json = format!(r#"{{"id":"s9","name":"x","aircons":{aircons}}}"#);
+            let e = set(&ready(), &json).unwrap_err();
+            assert!(e.contains(bad), "{aircons}: {e}");
+        }
+        // Unknown fields are stored, not rejected (newer app versions).
+        let s = set(
+            &ready(),
+            r#"{"id":"s9","name":"x","canMessages":"","futureField":{"a":1},
+               "aircons":{"ac1":{"info":{"state":"on","newThing":1}}}}"#,
+        )
+        .unwrap();
+        let sc = &s.app.scenes.scenes["s9"];
+        assert_eq!(sc["futureField"]["a"], 1);
+        assert_eq!(sc["canMessages"], "");
+        assert_eq!(sc["aircons"]["ac1"]["info"]["newThing"], 1);
+    }
+
+    #[test]
+    fn fresh_air_is_stored_as_fresh_air_status() {
+        let s = set(
+            &ready(),
+            r#"{"id":"s9","name":"x","aircons":{"ac1":{"info":{"freshAir":"on"}}}}"#,
+        )
+        .unwrap();
+        let info = &s.app.scenes.scenes["s9"]["aircons"]["ac1"]["info"];
+        assert_eq!(info["freshAirStatus"], "on");
+        assert!(info.get("freshAir").is_none());
     }
 
     #[test]
