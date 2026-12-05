@@ -117,6 +117,9 @@ pub struct BusState {
     pub offered: crate::features::Offered,
     /// The control box only speaks the legacy XML channel (this session).
     pub legacy: bool,
+    /// The box showed it has no MyFan (refused fan speed 5, or reported
+    /// another speed back).
+    pub my_fan_unsupported: bool,
     pub stats: Stats,
 }
 
@@ -173,6 +176,16 @@ fn reflects(write: &Record, read: &Record) -> bool {
 }
 
 impl BusState {
+    /// Is MyFan offered to apps? Config `myfan`; `auto` until the box shows
+    /// it does not support it.
+    pub fn my_fan_offered(&self) -> bool {
+        match self.offered.my_fan {
+            crate::features::MyFan::On => true,
+            crate::features::MyFan::Off => false,
+            crate::features::MyFan::Auto => !self.my_fan_unsupported,
+        }
+    }
+
     /// Desired value of a register: a fresh pending write, else the last
     /// confirmed value.
     pub fn desired(&self, key: &RegKey, now: Instant) -> Option<&Record> {
@@ -198,6 +211,7 @@ impl BusState {
             app_version: 0,
             offered: crate::features::Offered::default(),
             legacy: false,
+            my_fan_unsupported: false,
             stats: Stats::default(),
         }
     }
@@ -700,6 +714,23 @@ impl Bridge {
                     log_warn!("using the legacy XML transport: {why}");
                     st.legacy = true;
                 }
+                Event::MyFanUnsupported => {
+                    if !st.my_fan_unsupported {
+                        st.my_fan_unsupported = true;
+                        if st.offered.my_fan == crate::features::MyFan::Auto {
+                            log_warn!(
+                                "the control box has no MyFan: no longer offered (config myfan)"
+                            );
+                        }
+                    }
+                }
+                Event::LegacyNote { warn, msg } => {
+                    if warn {
+                        log_warn!("{msg}");
+                    } else {
+                        log_info!("{msg}");
+                    }
+                }
                 Event::LegacyCommand { payload, verified } => {
                     if verified {
                         log_info!("legacy command: {payload}");
@@ -828,6 +859,7 @@ mod tests {
         let d = api::system_data(&st, &ApiInfo::default(), t).unwrap();
         let ac = &d["aircons"]["ac1"];
         assert_eq!(ac["info"]["uid"], "abcde");
+        assert_eq!(ac["info"]["unitType"], 25);
         assert_eq!(ac["info"]["state"], "off");
         assert_eq!(ac["info"]["mode"], "cool");
         assert_eq!(ac["info"]["myZone"], 6);
@@ -860,6 +892,31 @@ mod tests {
             ]
         );
         assert!(slot(b.on_bytes(&encode("Ping"), t)).starts_with("get"));
+
+        // MyFan is offered until the box refuses it (myfan = auto).
+        let d = api::system_data(&h.snapshot(), &ApiInfo::default(), t).unwrap();
+        assert_eq!(d["aircons"]["ac1"]["info"]["aaAutoFanModeEnabled"], true);
+        let q = r#"json={"ac1":{"info":{"fan":"autoAA"}}}"#;
+        h.submit(t, |st| api::set_aircon(q, st, t)).unwrap();
+        // (Bare replies above did not report the new state, so earlier
+        // fields may be resent first; answer those.)
+        let mut sent = String::new();
+        for _ in 0..5 {
+            sent = slot(b.on_bytes(&encode("Ping"), t));
+            if sent == "setSystemData?fanSpeed=5" {
+                break;
+            }
+            b.on_bytes(&encode("<request>setSystemData</request>"), t);
+        }
+        assert_eq!(sent, "setSystemData?fanSpeed=5");
+        b.on_bytes(&encode("<request>setSystemData</request><ack>0</ack>"), t);
+        let st = h.snapshot();
+        assert!(st.my_fan_unsupported);
+        let d = api::system_data(&st, &ApiInfo::default(), t).unwrap();
+        assert!(d["aircons"]["ac1"]["info"]
+            .get("aaAutoFanModeEnabled")
+            .is_none());
+        assert!(h.submit(t, |st| api::set_aircon(q, st, t)).is_err());
     }
 
     /// In-memory link: replays scripted reads, records writes, and can echo

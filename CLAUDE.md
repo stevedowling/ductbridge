@@ -28,6 +28,10 @@ CH340) at `/dev/ttyUSB0`, run as a systemd service. Binaries are built by CI
   `cargo test` must pass. Add tests with each fix or feature.
 - Keep protocol logic pure (no I/O) so it is testable; I/O lives in thin
   adapters and binaries.
+- Capabilities come from what the control box reports, not from any one
+  installation (systems differ: older XML boxes, newer register boxes). Never
+  hard-code one system's values; where a box cannot report a capability,
+  offer it, detect a refusal and stop offering it, or make it configurable.
 
 ## Layout
 
@@ -128,13 +132,16 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 157 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 161 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
   and Pings about every 100 ms. Two transports now, chosen per session (see
   "Legacy XML transport" below). `ductbridge --probe FILE` records a box's
   replies to read-only polls (scrubbed FILE + private FILE.raw).
+- **The register (CAN2) transport has never run against a real control
+  box.** Newer systems likely use it: start with `ductbridge-monitor` and
+  listen-only before going active.
 
 Bridge behaviour worth knowing (beyond the session rules above):
 
@@ -196,7 +203,8 @@ PyPI client. Behaviour worth knowing:
 - `setAircon` accepts `{"aircons":{"ac1":…}}` and the Python client's
   `{"ac1":…}`; query parsed leniently (raw or percent-encoded). Writes merge
   over current register values; all-or-nothing; unsupported fields
-  (auto-fan, lights, things) are rejected with `{"ack":false,"reason":…}`.
+  (`aaAutoFanModeEnabled` toggles, lights, things) are rejected with
+  `{"ack":false,"reason":…}`.
   Reply is always HTTP 200 with `ack`. `filterCleanStatus: 0` is accepted
   and only logged (the bus write is not known yet).
 - `setAircon` / `Handle::submit` return a `Plan`: writes plus an optional
@@ -252,6 +260,16 @@ control must not depend on the internet).
   mode "myauto" (`ack:false`), and the planner sees it as off
   (`Offered::effective`; a running quiet night ends and restores), but its
   saved setting is kept in the state file.
+- Unit type and MyFan: `info.unitType` = register 02 byte 0 (legacy:
+  `zoneStationHasUnitControl`; the real box reports 25, as its tablet did),
+  omitted until reported; the official app needs it to show Dry and MyFan.
+  MyFan (fan "autoAA", the box's own; legacy `fanSpeed=5`): config `myfan`
+  = `auto` (default) / `true` / `false`. Boxes do not report MyFan support,
+  so `auto` offers it (`aaAutoFanModeEnabled: true`) until the box refuses
+  `fanSpeed=5` or reports another speed back (`Event::MyFanUnsupported` →
+  `BusState::my_fan_unsupported`, logged), then hides it and refuses
+  `autoAA` (`BusState::my_fan_offered`). `myFanSpeedIsRunning` while the
+  fan is autoAA. The box's answer to `fanSpeed=5` is always logged.
 - Timers: `countDownToOn/Off` minutes (int or numeric string, ≤ 720); at 0
   turn on/off. Setting one does not clear the other (unverified).
 - Climate control (`climateControlModeEnabled`): when on, cool/heat, not
@@ -316,8 +334,12 @@ client writes carried over). The session then goes Steady and:
   write is confirmed when all its commands are. Installer-only settings
   (zone counts, constant zones, activation, PIN, dealer phone, dampers,
   clock, schedules, systemID) can never be sent (`is_forbidden`).
-- Only `airconOnOff`, `mode` and `zoneSetting` are in the spec; the others
-  log "(unverified command)" until confirmed on a real box.
+- In the spec: `airconOnOff`, `mode`, `zoneSetting`. Observed working on
+  the real box (it applied each and reported the new value): `fanSpeed`,
+  `centralDesiredTemp`, `unitControlTempsSetting`, zone `desiredTemp`,
+  `userPercentSetting`, and `airconOnOff=0` / `zoneSetting=0|1`. Only
+  `FAstatus` (fresh air; that box has none) still logs "(unverified
+  command)". `mode` is from the spec, not yet exercised on a real box.
 - Zone names stay tablet-side (state file / config); the box's are
   placeholders like "ZONE 1". The box reports `tempSensorClash` 0 where
   the original tablet showed a clash: the tablet works that out itself.
@@ -342,6 +364,8 @@ Each logs a line containing "unverified" when it acts.
 - Quiet night start trigger (on + cooling in the window).
 - Quiet night end: restore only vs also turning the unit off.
 - Filter reset: capture the original tablet's bus write, then implement.
+- Dry and MyFan appear in the app once `unitType` is reported; legacy
+  `mode=5` and `fanSpeed=5` are applied and reported back by the box.
 
 ## Next: milestone 4 — install
 

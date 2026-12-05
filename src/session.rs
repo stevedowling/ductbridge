@@ -59,6 +59,13 @@ pub enum Event {
         payload: String,
         verified: bool,
     },
+    /// Something worth logging about the box's behaviour.
+    LegacyNote {
+        warn: bool,
+        msg: String,
+    },
+    /// The box showed it has no MyFan.
+    MyFanUnsupported,
 }
 
 /// Key used to merge queued writes and the register mirror.
@@ -306,6 +313,8 @@ impl Session {
             self.events.push(match o {
                 crate::legacy::Outcome::Confirmed(v) => Event::WriteConfirmed(v),
                 crate::legacy::Outcome::Dropped(v) => Event::WriteDropped(v),
+                crate::legacy::Outcome::Note { warn, msg } => Event::LegacyNote { warn, msg },
+                crate::legacy::Outcome::MyFanUnsupported => Event::MyFanUnsupported,
                 crate::legacy::Outcome::Sent(c) => Event::LegacyCommand {
                     verified: c.verified(),
                     payload: c.payload,

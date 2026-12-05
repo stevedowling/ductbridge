@@ -265,6 +265,17 @@ pub fn system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value,
     for key in feature_keys(st.offered) {
         ac.remove(key);
     }
+    // Unit type (register 02 byte 0; on legacy boxes zoneStationHasUnitControl).
+    // Only once the box has reported it: never a guess.
+    if let Some(r) = st.unit.and_then(|u| st.registers.get(&(u.0, u.1, 0x02, 0))) {
+        ac.insert("unitType".into(), json!(r.payload[0]));
+    }
+    // MyFan: the box's own automatic fan ("autoAA").
+    if st.my_fan_offered() {
+        ac.insert("aaAutoFanModeEnabled".into(), json!(true));
+    }
+    let my_fan_running = ac.get("fan").and_then(Value::as_str) == Some("autoAA");
+    ac.insert("myFanSpeedIsRunning".into(), json!(my_fan_running));
     Ok(d)
 }
 
@@ -530,6 +541,7 @@ pub fn set_aircon(query: &str, st: &BusState, now: Instant) -> Result<Plan, Stri
                         &v,
                         as_object(val, "info")?,
                         st.offered,
+                        st.my_fan_offered(),
                         &mut app,
                         &mut plan.log,
                     )?;
@@ -635,6 +647,7 @@ fn info_write(
     v: &View,
     fields: &Map<String, Value>,
     offered: Offered,
+    my_fan: bool,
     app: &mut AppState,
     log: &mut Vec<String>,
 ) -> Result<Option<Record>, String> {
@@ -706,6 +719,9 @@ fn info_write(
             }
             "fan" => {
                 let s = as_str(val, "fan")?;
+                if s == "autoAA" && !my_fan {
+                    return Err("fan \"autoAA\": MyFan not offered (config myfan)".into());
+                }
                 p[2] = fan_from_name(s)
                     .ok_or_else(|| format!("fan {s:?} (low, medium, high, auto or autoAA)"))?;
             }
@@ -948,12 +964,12 @@ mod tests {
         assert_eq!(info["constant1"], 1);
         assert_eq!(info["cbType"], 3);
         assert_eq!(info["countDownToOff"], 0);
-        // Implemented tablet-side features are present; auto fan is not.
+        // Implemented tablet-side features are present, and MyFan.
         assert_eq!(info["myAutoModeEnabled"], false);
         assert_eq!(info["climateControlModeEnabled"], false);
         assert_eq!(info["quietNightModeEnabled"], false);
         assert_eq!(info["myAutoCoolTargetTemp"], 24.0);
-        assert!(info.get("aaAutoFanModeEnabled").is_none());
+        assert_eq!(info["aaAutoFanModeEnabled"], true);
         let z1 = &d["aircons"]["ac1"]["zones"]["z01"];
         assert_eq!(
             (z1["state"].as_str(), z1["value"].as_u64()),
@@ -1045,6 +1061,44 @@ mod tests {
         let mut st = state();
         st.offered = Offered::parse(o).unwrap();
         st
+    }
+
+    #[test]
+    fn unit_type_and_my_fan_are_reported() {
+        // No register 02: no unitType (never guessed).
+        let d = sd(&state(), &ApiInfo::default()).unwrap();
+        let i = &d["aircons"]["ac1"]["info"];
+        assert!(i.get("unitType").is_none());
+        assert_eq!(i["aaAutoFanModeEnabled"], true);
+        assert_eq!(i["myFanSpeedIsRunning"], false);
+        // Register 02 byte 0, fan autoAA.
+        let mut st = state();
+        for rec in ["0703abcde0219000000000000", "0703abcde0501010530000100"] {
+            let r = Record::parse(rec).unwrap();
+            st.registers.insert(crate::session::key_of(&r), r);
+        }
+        let d = sd(&st, &ApiInfo::default()).unwrap();
+        let i = &d["aircons"]["ac1"]["info"];
+        assert_eq!(i["unitType"], 25);
+        assert_eq!(i["fan"], "autoAA");
+        assert_eq!(i["myFanSpeedIsRunning"], true);
+        // MyFan not offered: not reported, and refused.
+        st.my_fan_unsupported = true; // learned in auto mode
+        let d = sd(&st, &ApiInfo::default()).unwrap();
+        assert!(d["aircons"]["ac1"]["info"]
+            .get("aaAutoFanModeEnabled")
+            .is_none());
+        let e = sa(&q(r#"{"ac1":{"info":{"fan":"autoAA"}}}"#), &st).unwrap_err();
+        assert!(e.contains("MyFan"), "{e}");
+        assert_eq!(
+            sa(
+                &q(r#"{"ac1":{"info":{"fan":"autoAA","mode":"dry"}}}"#),
+                &state()
+            )
+            .unwrap()
+            .len(),
+            1
+        );
     }
 
     #[test]

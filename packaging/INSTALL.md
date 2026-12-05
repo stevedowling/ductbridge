@@ -107,12 +107,10 @@ transmits.
 Some control boxes only understand the older XML commands. ductbridge detects
 this by itself and logs "using the legacy XML transport". `curl
 http://localhost:2025/ductbridge/status` then shows `"transport":
-"legacy-xml"`. Reading the system, and turning it on and off, changing the mode
-and opening or closing zones, follow the published protocol. Fan speed,
-setpoints, damper percentages, MyZone and fresh air use commands that are not
-confirmed yet: the log marks each one "(unverified command)" when it is sent.
-Try each once from the app and check that the system follows; tell us what
-happens.
+"legacy-xml"`. Reading the system, on/off, fan speed, setpoints, zone open/close,
+damper percentages and MyZone have been confirmed on a real box. Changing the
+mode follows the published protocol. Only fresh air is not confirmed yet: the
+log marks it "(unverified command)" when it is sent.
 
 To report what an unsupported box says, run the read-only probe once, with the
 original tablet unplugged and the service stopped:
@@ -168,6 +166,24 @@ ductbridge also reports `system_id` as `system.mid`, which the original tablet s
 
 For a new setup, add the **Advantage Air** integration with the Pi's address and port 2025. Give the Pi a fixed address (DHCP reservation) first.
 
+### Pi on a separate network (VLAN)
+
+If the Pi sits on a different network from your phones, for example an IoT
+VLAN, the phone app may not find it. It seems to look for the system on its own
+network, and ductbridge does not announce itself. Two ways round it:
+
+- Put the Pi on the network the original tablet was on, ideally at the
+  tablet's old address. The app and Home Assistant then find it as before.
+- Keep the Pi on its own network and let clients reach it at an address on
+  theirs. On the router, add a destination NAT rule for the clients' network
+  that sends TCP port 2025 for a spare address there (the tablet's old address
+  is the obvious choice) to the Pi, and allow that traffic between the two
+  networks in the firewall. Reported working with a UniFi gateway.
+
+Either way, never forward port 2025 from the internet (WAN). The API has no
+password, as on the original tablet: anyone who can reach it can control the
+aircon. For access away from home use a VPN (section 9).
+
 In listen-only mode the API is read-only: `setAircon` answers
 `{"ack": false, "reason": "ductbridge is in listen-only mode"}`.
 
@@ -177,7 +193,7 @@ the app; on/off timers; climate control (automatic MyZone); MyAuto; quiet
 night mode (22:00–06:00 by the Pi's clock: check `timedatectl` shows NTP on
 and the right time zone). The Pi has no battery-backed clock, so quiet night
 only starts once NTP has synchronised the clock; until then the log says
-"clock not synchronised". Everything else works without internet access. Not supported: auto-fan, lights and "things".
+"clock not synchronised". Everything else works without internet access. MyFan (the box's automatic fan, "autoAA") is offered until the control box refuses it, then hidden (`myfan = "auto"`; `true` or `false` force it). Not supported: lights and "things".
 
 Temperature sensors: some models take their zone from DIP switches on the sensor and need no pairing. To replace one, set the new sensor's switches to the same zone as the old one; ductbridge plays no part. Each zone should have exactly one sensor set to it: two sensors on the same zone show as a sensor clash (`tempSensorClash`).
 

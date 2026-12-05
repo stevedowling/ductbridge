@@ -12,9 +12,10 @@
 //! Reply shapes are from a real box (firmware 6.2, `iZS10.3`), captured with
 //! `ductbridge --probe`: system values under `<unitcontrol>` and
 //! `<zs103TechSettings>`, each zone's under `<zoneN>`, and `<ack>0</ack>` for
-//! a refused request. Commands other than `airconOnOff`, `mode` and
-//! `zoneSetting` (the ones the spec lists) are unverified until confirmed on
-//! a real box; they are logged as such when sent.
+//! a refused request. `airconOnOff`, `mode` and `zoneSetting` are
+//! in the spec; `fanSpeed`, `centralDesiredTemp`, `unitControlTempsSetting`,
+//! `desiredTemp` and `userPercentSetting` were observed working on a real
+//! box. `FAstatus` is still unverified and logged as such when sent.
 //!
 //! Pure: no I/O.
 
@@ -131,6 +132,12 @@ pub fn parse(xml: &str, unit: (u8, u32), mirror: &HashMap<RegKey, Record>) -> Ve
             set(&mut s[5], num(xml, "FAstatus"));
             set(&mut s[6], num(xml, "systemID"));
             out.push(record(unit, 0x05, s));
+            // 02 unit type (byte 0), as the register transport reports it.
+            if let Some(t) = num(xml, "zoneStationHasUnitControl") {
+                let mut u = prev(mirror, unit, 0x02, 0);
+                u[0] = t;
+                out.push(record(unit, 0x02, u));
+            }
             // 01 zone info.
             let mut z = prev(mirror, unit, 0x01, 0);
             z[0] = 0x20;
@@ -247,11 +254,24 @@ impl Command {
         self.payload.split('?').next().unwrap_or("")
     }
 
-    /// Listed in aa_interop `05-commands.md`; the rest are unverified.
+    /// Listed in aa_interop `05-commands.md`, or observed working on a real
+    /// box (firmware 6.2: the box applied it and reported the new value).
+    /// Only `FAstatus` (fresh air) is still unverified.
     pub fn verified(&self) -> bool {
-        ["airconOnOff=", "mode=", "zoneSetting="]
-            .iter()
-            .any(|f| self.payload.contains(f))
+        [
+            // aa_interop spec
+            "airconOnOff=",
+            "mode=",
+            "zoneSetting=",
+            // observed on a real box
+            "fanSpeed=",
+            "centralDesiredTemp=",
+            "unitControlTempsSetting=",
+            "desiredTemp=",
+            "userPercentSetting=",
+        ]
+        .iter()
+        .any(|f| self.payload.contains(f))
     }
 }
 
@@ -378,6 +398,13 @@ pub enum Outcome {
     Dropped(Vec<TaggedWrite>),
     /// A command was sent (for logging).
     Sent(Command),
+    /// Something to log about the box's behaviour; `warn` for surprises.
+    Note {
+        warn: bool,
+        msg: String,
+    },
+    /// The box refused fan speed 5 or reported another speed: no MyFan.
+    MyFanUnsupported,
 }
 
 /// Poll cycle, command queue and confirmation tracking for one session.
@@ -510,6 +537,27 @@ impl Channel {
         if let Some(inf) = &self.in_flight {
             if inf.queued.cmd.request() == req || req == "Unknown" {
                 let inf = self.in_flight.take().unwrap();
+                // MyFan: show what the box does with fan speed 5.
+                if inf.queued.cmd.payload == "setSystemData?fanSpeed=5" {
+                    let got = tag(xml, "fanSpeed").map(str::trim);
+                    let refused = is_refused(xml);
+                    let (warn, msg) = match got {
+                        _ if refused => (true, "box refused fanSpeed=5 (MyFan)".to_string()),
+                        Some("5") => (false, "box accepted fanSpeed=5 (MyFan)".to_string()),
+                        Some(f) => (
+                            true,
+                            format!("box answered fanSpeed=5 (MyFan) with fanSpeed {f}"),
+                        ),
+                        None => (
+                            false,
+                            "box answered fanSpeed=5 (MyFan) without reporting the fan".to_string(),
+                        ),
+                    };
+                    self.outcomes.push(Outcome::Note { warn, msg });
+                    if refused || got.is_some_and(|f| f != "5") {
+                        self.outcomes.push(Outcome::MyFanUnsupported);
+                    }
+                }
                 self.settle(&inf.queued.writes, !is_refused(xml));
             }
         }
@@ -692,6 +740,12 @@ pub(crate) mod tests {
         let c = commands_for(&status(p), Some(&cur)).unwrap();
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].payload, "setSystemData?centralDesiredTemp=24.0");
+        assert!(c[0].verified());
+        // Fresh air has not been seen working on a real box yet.
+        let mut p = cur.payload;
+        p[5] = 2;
+        let c = commands_for(&status(p), Some(&cur)).unwrap();
+        assert_eq!(c[0].payload, "setSystemData?FAstatus=2");
         assert!(!c[0].verified());
     }
 
@@ -847,6 +901,70 @@ pub(crate) mod tests {
             .outcomes
             .iter()
             .any(|o| matches!(o, Outcome::Confirmed(v) if v[0].tag == 6)));
+    }
+
+    #[test]
+    fn unit_type_comes_from_the_system_reply() {
+        let recs = parse(SYSTEM, UNIT, &HashMap::new());
+        let u = recs.iter().find(|r| r.register == 0x02).unwrap();
+        assert_eq!(u.payload[0], 25);
+    }
+
+    #[test]
+    fn dry_and_my_fan_become_commands() {
+        let cur = parse(SYSTEM, UNIT, &HashMap::new())[0];
+        let mut p = cur.payload;
+        p[1] = 5; // dry
+        p[2] = 5; // autoAA (MyFan)
+        let c: Vec<String> = commands_for(&status(p), Some(&cur))
+            .unwrap()
+            .into_iter()
+            .map(|c| c.payload)
+            .collect();
+        assert_eq!(c, ["setSystemData?mode=5", "setSystemData?fanSpeed=5"]);
+        // Read back as dry / autoAA.
+        let xml = SYSTEM
+            .replace("<mode>1</mode>", "<mode>5</mode>")
+            .replace("<fanSpeed>1</fanSpeed>", "<fanSpeed>5</fanSpeed>");
+        let s = SystemStatus::decode(&parse(&xml, UNIT, &HashMap::new())[0]).unwrap();
+        assert_eq!((s.mode as u8, s.fan as u8), (5, 5));
+    }
+
+    #[test]
+    fn the_box_answer_to_my_fan_is_logged() {
+        let m = mirror_of(&parse(SYSTEM, UNIT, &HashMap::new()));
+        let cur = *m.get(&(UNIT_AIRCON, 0xabcde, 0x05, 0)).unwrap();
+        let mut p = cur.payload;
+        p[2] = 5;
+        for (reply, warn) in [
+            (
+                "<request>setSystemData</request><unitcontrol><fanSpeed>5</fanSpeed></unitcontrol>",
+                false,
+            ),
+            (
+                "<request>setSystemData</request><unitcontrol><fanSpeed>4</fanSpeed></unitcontrol>",
+                true,
+            ),
+            ("<request>setSystemData</request><ack>0</ack>", true),
+        ] {
+            let mut ch = Channel::new(UNIT);
+            ch.submit(tw(status(p), 1), Some(&cur));
+            assert_eq!(ch.on_ping(), "setSystemData?fanSpeed=5");
+            ch.on_reply(reply, &m);
+            // A surprise also means the box has no MyFan.
+            assert_eq!(
+                ch.outcomes.contains(&Outcome::MyFanUnsupported),
+                warn,
+                "{reply}"
+            );
+            assert!(
+                ch.outcomes
+                    .iter()
+                    .any(|o| matches!(o, Outcome::Note { warn: w, .. } if *w == warn)),
+                "{reply}: {:?}",
+                ch.outcomes
+            );
+        }
     }
 
     #[test]
