@@ -49,6 +49,7 @@ src/state.rs      persisted tablet-side state (names, timers, features), atomic 
 src/features.rs   timers, climate control, MyAuto, quiet night (pure: snapshot+time → Plan)
 src/sim.rs        simulated control box (pure SimBox + SimLink) for --simulate
 src/probe.rs      read-only probe of a legacy XML box (--probe FILE; pure + scrub)
+src/scenes.rs     scenes (myScenes): add/edit/delete via /setScene, kept in the state file
 src/legacy.rs     legacy XML transport: XML replies → register records, register
                   writes → setSystemData/setZoneData commands, poll/command channel
 src/config.rs     defaults < config file < CLI (pure; file reader injected)
@@ -132,7 +133,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 161 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 165 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -270,6 +271,16 @@ control must not depend on the internet).
   `BusState::my_fan_unsupported`, logged), then hides it and refuses
   `autoAA` (`BusState::my_fan_offered`). `myFanSpeedIsRunning` while the
   fan is autoAA. The box's answer to `fanSpeed=5` is always logged.
+- Scenes (`AppState::scenes`, `src/scenes.rs`): `GET /setScene?json={…}`
+  adds or updates a scene by `id` (`s` + letters/digits, ≤ 16), merging the
+  fields sent over the stored ones (a new scene needs a name; names as other
+  names, ≤ 32); `name: ""` deletes it; at most 32 scenes, 8 KiB each.
+  Stored as sent (aircons, timer, days, stop time, unused fields) and
+  reported in `getSystemData.myScenes` with `scenesOrder`. **Not run yet:**
+  `runScene` is refused (`ack:false`), `runNow` and timers are ignored and
+  logged. No built-in scenes are created (a real tablet listed only the
+  user's). Observed shape: `startTime`/`airconStopTime` minutes after
+  midnight, `activeDays` bitmask with bit 0 = Sunday.
 - Timers: `countDownToOn/Off` minutes (int or numeric string, ≤ 720); at 0
   turn on/off. Setting one does not clear the other (unverified).
 - Climate control (`climateControlModeEnabled`): when on, cool/heat, not
