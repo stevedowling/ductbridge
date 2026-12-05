@@ -594,7 +594,8 @@ mod tests {
         assert_eq!(i["myFanSpeedIsRunning"], true);
         assert_eq!(d["aircons"]["ac1"]["zones"]["z03"]["value"], 80);
         assert_eq!(d["aircons"]["ac1"]["zones"]["z01"]["setTemp"], 21.0);
-        assert!(!st.my_fan_unsupported);
+        // MyFan selected but not switched on: the unit's auto fan.
+        assert!(st.app.my_fan_selected);
         assert!(st.pending.is_empty(), "confirmed and reflected");
     }
 

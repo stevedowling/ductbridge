@@ -63,6 +63,56 @@ pub struct Transition {
     pub restore: bool,
 }
 
+/// MyFan's tuning (see [`crate::features::my_fan_speed`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MyFanSettings {
+    /// °C from setpoint at which a sensor zone wants full air.
+    pub band: f32,
+    /// Air demand (0–100) of a sensor zone just past its setpoint.
+    pub min_open: f32,
+    /// Average demand up to which the fan is low.
+    pub low_max: f32,
+    /// Average demand up to which the fan is medium (above: high).
+    pub medium_max: f32,
+    /// Margin around `low_max` / `medium_max` against flipping.
+    pub hysteresis: f32,
+    /// °C off for the worst open sensor zone to force high.
+    pub worst_high: f32,
+    /// °C off for the worst open sensor zone to force at least medium.
+    pub worst_medium: f32,
+}
+
+impl Default for MyFanSettings {
+    fn default() -> Self {
+        MyFanSettings {
+            band: 1.0,
+            min_open: 30.0,
+            low_max: 50.0,
+            medium_max: 75.0,
+            hysteresis: 5.0,
+            worst_high: 1.5,
+            worst_medium: 0.5,
+        }
+    }
+}
+
+impl MyFanSettings {
+    /// Are the settings usable (ranges and order)?
+    pub fn valid(&self) -> bool {
+        let r = |v: f32, lo: f32, hi: f32| v.is_finite() && (lo..=hi).contains(&v);
+        r(self.band, 0.1, 10.0)
+            && r(self.min_open, 0.0, 100.0)
+            && r(self.low_max, 0.0, 100.0)
+            && r(self.medium_max, 0.0, 100.0)
+            && self.low_max < self.medium_max
+            && r(self.hysteresis, 0.0, 20.0)
+            && r(self.worst_medium, 0.0, 10.0)
+            && r(self.worst_high, 0.0, 10.0)
+            && self.worst_medium <= self.worst_high
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppState {
@@ -91,6 +141,13 @@ pub struct AppState {
     pub quiet_night_transition: Option<Transition>,
     /// Scenes added and edited from apps.
     pub scenes: crate::scenes::Scenes,
+    /// MyFan switched on in the app's options (`aaAutoFanModeEnabled`).
+    pub my_fan_enabled: bool,
+    /// MyFan selected as the fan (`fan: "autoAA"`); ductbridge picks the
+    /// speed the box gets.
+    pub my_fan_selected: bool,
+    /// MyFan's tuning.
+    pub my_fan: MyFanSettings,
     /// Turn the unit off at this local minute today (a scene's stop time).
     pub scene_stop: Option<u16>,
     /// Scene id → local day it last ran on its timer (once a day).
@@ -116,6 +173,9 @@ impl Default for AppState {
             quiet_night_saved: None,
             quiet_night_transition: None,
             scenes: crate::scenes::Scenes::default(),
+            my_fan_enabled: false,
+            my_fan_selected: false,
+            my_fan: MyFanSettings::default(),
             scene_stop: None,
             scene_last_run: BTreeMap::new(),
         }
@@ -164,6 +224,10 @@ impl AppState {
     /// Returns what was repaired.
     pub fn normalize(&mut self) -> Vec<String> {
         let mut fixed = self.scenes.normalize();
+        if !self.my_fan.valid() {
+            fixed.push("MyFan settings invalid; reset to defaults".into());
+            self.my_fan = MyFanSettings::default();
+        }
         if !targets_valid(self.my_auto_cool_target, self.my_auto_heat_target) {
             fixed.push(format!(
                 "MyAuto targets cool {} / heat {} invalid; reset to {DEFAULT_COOL_TARGET} / {DEFAULT_HEAT_TARGET}",

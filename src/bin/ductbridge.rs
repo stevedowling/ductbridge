@@ -251,6 +251,9 @@ fn main() -> ExitCode {
         }
     };
     log::init(cfg.log_level);
+    for w in &cfg.warnings {
+        log_warn!("{w}");
+    }
     if cfg.simulate {
         log_info!(
             "ductbridge {} starting: simulated {}control box, mode Active",
