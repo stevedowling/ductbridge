@@ -100,6 +100,9 @@ class SceneEditor extends StatefulWidget {
 class _SceneEditorState extends State<SceneEditor> {
   late final Scene? s = widget.scene;
   late final bool _builtIn = s?.builtIn ?? false;
+
+  /// Chosen once, so a retried save updates the same scene.
+  late final String _id = s?.id ?? c.newId('s');
   late final _name = TextEditingController(text: s?.name ?? '');
   late Map<String, Object?> _ac1 = copyJson(
     s?.aircon ??
@@ -127,7 +130,13 @@ class _SceneEditorState extends State<SceneEditor> {
     if (name.isEmpty) return 'Give the scene a name';
     if (name.length > 32) return 'Names are at most 32 characters';
     if (!_builtIn && _ac1.isEmpty) return 'Choose what the scene changes';
+    // Built-ins have no schedule here (MySunset keeps its own switch).
+    if (_builtIn) return null;
     if (_timer && _days == 0) return 'Pick at least one day';
+    // ductbridge only turns the unit off later the same day.
+    if (_timer && _stop && _stopTime <= _start) {
+      return 'The off time must be after the start time';
+    }
     return null;
   }
 
@@ -151,7 +160,7 @@ class _SceneEditorState extends State<SceneEditor> {
       'timerEnabled': _timer,
       'activeDays': _days,
       'startTime': _start,
-      'airconStopTimeEnabled': _timer && _stop,
+      'airconStopTimeEnabled': _stop,
       'airconStopTime': _stopTime,
     };
   }
@@ -165,7 +174,7 @@ class _SceneEditorState extends State<SceneEditor> {
     }
     setState(() => _saving = true);
     final ok = await c.saveScene(
-      _body(s?.id ?? c.newId('s')),
+      _body(_id),
       done: '${_name.text.trim()} saved',
     );
     if (!mounted) return;
@@ -257,19 +266,22 @@ class _SceneEditorState extends State<SceneEditor> {
                 minutes: _start,
                 onChanged: (v) => setState(() => _start = v),
               ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Turn the aircon off later'),
-                value: _stop,
-                onChanged: (v) => setState(() => _stop = v),
-              ),
-              if (_stop)
-                TimeTile(
-                  title: 'Off at',
-                  minutes: _stopTime,
-                  onChanged: (v) => setState(() => _stopTime = v),
-                ),
             ],
+            // Also applies when the scene is run by hand.
+            SwitchListTile(
+              key: const ValueKey('stop'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Turn the aircon off later'),
+              subtitle: const Text('The same day, after the scene runs'),
+              value: _stop,
+              onChanged: (v) => setState(() => _stop = v),
+            ),
+            if (_stop)
+              TimeTile(
+                title: 'Off at',
+                minutes: _stopTime,
+                onChanged: (v) => setState(() => _stopTime = v),
+              ),
           ],
         ],
       ),

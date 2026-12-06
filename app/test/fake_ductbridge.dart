@@ -62,12 +62,14 @@ class FakeDuctbridge extends http.BaseClient {
         }
       case '/setMonitor':
         monitorBodies.add(body as Map<String, Object?>);
-        _save(body, 'myMonitors', 'monitors', 'monitorsOrder');
-        reply = {'ack': true, 'request': 'setMonitor'};
+        if (refuse == null) {
+          _save(body, 'myMonitors', 'monitors', 'monitorsOrder');
+        }
+        reply = {'ack': refuse == null, 'reason': ?refuse};
       case '/setScene':
         sceneBodies.add(body as Map<String, Object?>);
-        _save(body, 'myScenes', 'scenes', 'scenesOrder');
-        reply = {'ack': true, 'request': 'setScene'};
+        if (refuse == null) _save(body, 'myScenes', 'scenes', 'scenesOrder');
+        reply = {'ack': refuse == null, 'reason': ?refuse};
       case '/runScene':
         scenesRun.add(body);
         reply = {'ack': true, 'request': 'runScene'};
@@ -91,8 +93,11 @@ class FakeDuctbridge extends http.BaseClient {
       ids.remove(id);
       return;
     }
-    final cur = (all[id] ??= <String, Object?>{}) as Map<String, Object?>;
-    cur.addAll(b);
+    final cur = all[id];
+    all[id] = <String, Object?>{
+      if (cur is Map) ...cur.cast<String, Object?>(),
+      ...b,
+    };
     if (!ids.contains(id) && !RegExp(r'^s[0-4]$').hasMatch(id)) ids.add(id);
   }
 

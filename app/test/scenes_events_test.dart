@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_test.dart' show close, launch;
+import 'fake_ductbridge.dart';
 
 /// Scrolls the editor until [f] is built and on screen, then taps it.
 Future<void> tapIn(WidgetTester tester, Finder f) async {
@@ -16,6 +17,8 @@ Future<void> tapIn(WidgetTester tester, Finder f) async {
         )
         .first,
   );
+  await tester.ensureVisible(f);
+  await tester.pumpAndSettle();
   await tester.tap(f);
   await tester.pumpAndSettle();
 }
@@ -175,6 +178,136 @@ void main() {
         },
       },
     });
+    await close(tester);
+  });
+
+  testWidgets('a retried save keeps the new event\'s id', (tester) async {
+    final fake = await launch(tester);
+    await tester.tap(find.byTooltip('Events'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('New event'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('name')), 'Hot');
+    fake.refuse = 'busy';
+    await save(tester);
+    expect(find.text('Edit event'), findsNothing, reason: 'still the editor');
+    fake.refuse = null;
+    await save(tester);
+    expect(fake.monitorBodies, hasLength(2));
+    expect(fake.monitorBodies[0]['id'], fake.monitorBodies[1]['id']);
+    await close(tester);
+  });
+
+  testWidgets('an event from another app keeps its trigger settings', (
+    tester,
+  ) async {
+    final fake = FakeDuctbridge();
+    fake.system['myMonitors'] = {
+      'monitors': {
+        'm9': {
+          'id': 'm9',
+          'name': 'Motion',
+          'monitorEnabled': true,
+          'activeDays': 127,
+          'events': {
+            'zoneTempEnabled': false,
+            'zoneTempAirconId': 'ac2',
+            'motionEnabled': true,
+          },
+          'actions': {'airconsEnabled': false},
+        },
+      },
+      'monitorsOrder': ['m9'],
+    };
+    await launch(tester, fake: fake);
+    await tester.tap(find.byTooltip('Events'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Motion'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('name')), 'Motion 2');
+    await save(tester);
+    final ev = fake.monitorBodies.single['events'] as Map;
+    expect(ev['zoneTempEnabled'], isFalse);
+    expect(ev['zoneTempAirconId'], 'ac2');
+    expect(ev['motionEnabled'], isTrue);
+    await close(tester);
+  });
+
+  testWidgets('scene off time: kept without a schedule, after the start', (
+    tester,
+  ) async {
+    final fake = FakeDuctbridge();
+    final scenes =
+        (fake.system['myScenes'] as Map)['scenes'] as Map<String, Object?>;
+    scenes['sa'] = {
+      'id': 'sa',
+      'name': 'Evening',
+      'timerEnabled': false,
+      'activeDays': 62,
+      'startTime': 420,
+      'airconStopTimeEnabled': true,
+      'airconStopTime': 1320,
+      'aircons': {
+        'ac1': {
+          'info': {'state': 'on'},
+        },
+      },
+    };
+    (fake.system['myScenes'] as Map)['scenesOrder'] = ['sa'];
+    // MySunset with its timer switch on but no days (as the app sends it).
+    scenes['s4'] = {
+      'id': 's4',
+      'name': 'MySunset',
+      'timerEnabled': true,
+      'aircons': <String, Object?>{},
+    };
+    await launch(tester, fake: fake);
+    await tester.tap(find.byTooltip('Scenes'));
+    await tester.pumpAndSettle();
+
+    // A name-only edit of a manual scene keeps its off time.
+    await tester.tap(find.text('Evening'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('name')), 'Night');
+    await save(tester);
+    final b = fake.sceneBodies.last;
+    expect((b['timerEnabled'], b['airconStopTimeEnabled']), (false, true));
+    expect(b['airconStopTime'], 1320);
+
+    // Scheduled with the off time before the start: refused.
+    await tester.tap(find.text('Night'));
+    await tester.pumpAndSettle();
+    await tapIn(tester, find.byKey(const ValueKey('timer')));
+    // Start 07:00, off 22:00: fine.
+    await save(tester);
+    expect(fake.sceneBodies, hasLength(2));
+    (scenes['sa'] as Map)['startTime'] = 1380;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.tap(find.text('Night'));
+    await tester.pumpAndSettle();
+    await save(tester);
+    expect(
+      find.text('The off time must be after the start time'),
+      findsOneWidget,
+    );
+    expect(fake.sceneBodies, hasLength(2));
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    // MySunset saves without a days check.
+    await tester.tap(find.text('MySunset'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('power')),
+        matching: find.byType(DropdownButton<String>),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('On').last);
+    await tester.pumpAndSettle();
+    await save(tester);
+    expect(fake.sceneBodies.last['id'], 's4');
     await close(tester);
   });
 }

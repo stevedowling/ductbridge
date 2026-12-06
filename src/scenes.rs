@@ -313,11 +313,14 @@ pub fn set_scene(query: &str, st: &BusState, now: Instant) -> Result<Plan, Strin
         check_aircons(a)?;
     }
     if name.and_then(Value::as_str) == Some("") {
-        if scenes.scenes.remove(&id).is_none() {
-            return Err(format!("no scene {id}"));
-        }
+        // Deleting one already gone succeeds (a retried request).
+        let gone = scenes.scenes.remove(&id).is_none();
         scenes.scenes_order.retain(|s| *s != id);
-        log.push(format!("scene {id} deleted"));
+        log.push(if gone {
+            format!("scene {id} already deleted")
+        } else {
+            format!("scene {id} deleted")
+        });
         return Ok(Plan {
             app: Some(app),
             log,
@@ -769,7 +772,9 @@ mod tests {
         let s = set(&s, r#"{"id":"s10001","name":""}"#).unwrap();
         assert_eq!(s.app.scenes.scenes_order, ["s10002"]);
         assert!(!s.app.scenes.scenes.contains_key("s10001"));
-        assert!(set(&s, r#"{"id":"s10001","name":""}"#).is_err());
+        // Again (a retried request): succeeds, nothing changes.
+        let again = set(&s, r#"{"id":"s10001","name":""}"#).unwrap();
+        assert_eq!(again.app.scenes, s.app.scenes);
     }
 
     #[test]

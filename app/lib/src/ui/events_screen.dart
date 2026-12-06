@@ -122,6 +122,13 @@ class _EventEditorState extends State<EventEditor> {
   late int _start = m == null || m!.allDay ? 12 * 60 : m!.startTime;
   late int _end = m == null || m!.allDay ? 18 * 60 : m!.endTime;
   late bool _below = m?.below ?? false;
+
+  /// New events use the room temperature trigger; an existing one keeps
+  /// its setting (it may use a trigger set in another app instead).
+  late bool _zoneTemp = m?.zoneTemp ?? true;
+
+  /// Chosen once, so a retried save updates the same event.
+  late final String _id = m?.id ?? c.newId('m');
   late double _threshold = m?.threshold ?? 26;
   late bool _act = m?.airconAction ?? true;
   late Map<String, Object?> _ac1 = copyJson(
@@ -154,9 +161,9 @@ class _EventEditorState extends State<EventEditor> {
     final raw = m?.raw ?? const <String, Object?>{};
     final events = copyJson(_map(raw['events']) ?? const {})
       ..remove('lastTriggeredTimestamp')
+      ..putIfAbsent('zoneTempAirconId', () => 'ac1')
       ..addAll({
-        'zoneTempEnabled': true,
-        'zoneTempAirconId': 'ac1',
+        'zoneTempEnabled': _zoneTemp,
         'zoneTempThresholdValue': _threshold,
         'zoneTempBelowThresholdSelected': _below,
       });
@@ -166,8 +173,9 @@ class _EventEditorState extends State<EventEditor> {
     actions
       ..['airconsEnabled'] = _act
       ..['aircons'] = aircons;
-    final summary =
-        'When a room is ${_below ? 'below' : 'above'} ${formatTemp(_threshold)}';
+    final summary = _zoneTemp
+        ? 'When a room is ${_below ? 'below' : 'above'} ${formatTemp(_threshold)}'
+        : m?.summary ?? '';
     return {
       'id': id,
       'name': _name.text.trim(),
@@ -190,7 +198,7 @@ class _EventEditorState extends State<EventEditor> {
     }
     setState(() => _saving = true);
     final ok = await c.saveMonitor(
-      _body(m?.id ?? c.newId('m')),
+      _body(_id),
       done: '${_name.text.trim()} saved',
     );
     if (!mounted) return;
@@ -266,30 +274,39 @@ class _EventEditorState extends State<EventEditor> {
               ),
             ),
           const EditorHeading('When'),
-          ListTile(
+          SwitchListTile(
+            key: const ValueKey('zoneTemp'),
             contentPadding: EdgeInsets.zero,
-            title: const Text('A room with a sensor is'),
-            trailing: SegmentedButton<bool>(
-              segments: const [
-                ButtonSegment(value: false, label: Text('Above')),
-                ButtonSegment(value: true, label: Text('Below')),
-              ],
-              selected: {_below},
-              onSelectionChanged: (s) => setState(() => _below = s.first),
-            ),
+            title: const Text('Room temperature'),
+            value: _zoneTemp,
+            onChanged: (v) => setState(() => _zoneTemp = v),
           ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: ValueStepper(
-              key: const ValueKey('threshold'),
-              value: _threshold,
-              min: 10,
-              max: 40,
-              step: 0.5,
-              format: formatTemp,
-              onChanged: (v) => setState(() => _threshold = v),
+          if (_zoneTemp) ...[
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('A room with a sensor is'),
+              trailing: SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('Above')),
+                  ButtonSegment(value: true, label: Text('Below')),
+                ],
+                selected: {_below},
+                onSelectionChanged: (s) => setState(() => _below = s.first),
+              ),
             ),
-          ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: ValueStepper(
+                key: const ValueKey('threshold'),
+                value: _threshold,
+                min: 10,
+                max: 40,
+                step: 0.5,
+                format: formatTemp,
+                onChanged: (v) => setState(() => _threshold = v),
+              ),
+            ),
+          ],
           const EditorHeading('Days and hours'),
           DaysPicker(days: _days, onChanged: (d) => setState(() => _days = d)),
           SwitchListTile(

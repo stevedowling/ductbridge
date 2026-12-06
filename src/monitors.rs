@@ -167,14 +167,17 @@ pub fn set_monitor(query: &str, st: &BusState) -> Result<Plan, String> {
     let mut app = st.app.clone();
     let monitors = &mut app.monitors;
     if fields.get("name").and_then(Value::as_str) == Some("") {
-        if monitors.monitors.remove(&id).is_none() {
-            return Err(format!("no event {id}"));
-        }
+        // Deleting one already gone succeeds (a retried request).
+        let gone = monitors.monitors.remove(&id).is_none();
         monitors.monitors_order.retain(|m| *m != id);
         app.monitor_active.remove(&id);
         return Ok(Plan {
             app: Some(app),
-            log: vec![format!("event {id} deleted")],
+            log: vec![if gone {
+                format!("event {id} already deleted")
+            } else {
+                format!("event {id} deleted")
+            }],
             ..Plan::default()
         });
     }
@@ -242,8 +245,10 @@ pub fn set_monitor(query: &str, st: &BusState) -> Result<Plan, String> {
     })
 }
 
-/// Is local time `l` inside the event's days and window?
-fn in_window(m: &Value, l: crate::features::Local) -> bool {
+/// The local day (days since 1970) on which the window `l` falls in
+/// started, if `l` is inside the event's days and window. A window crossing
+/// midnight belongs to the day it started; an all-day window to its day.
+fn window_day(m: &Value, l: crate::features::Local) -> Option<u32> {
     let get = |k: &str| m.get(k).and_then(Value::as_u64);
     let days = get("activeDays").unwrap_or(0);
     let start = get("startTime").unwrap_or(0).min(24 * 60 - 1) as u16;
@@ -258,12 +263,12 @@ fn in_window(m: &Value, l: crate::features::Local) -> bool {
         // Crossing midnight: the early part belongs to the day before.
         (l.minute < end, true)
     };
-    let weekday = if yesterday {
-        (l.weekday + 6) % 7
+    let (weekday, day) = if yesterday {
+        ((l.weekday + 6) % 7, l.day.checked_sub(1)?)
     } else {
-        l.weekday
+        (l.weekday, l.day)
     };
-    inside && days >> weekday & 1 == 1
+    (inside && days >> weekday & 1 == 1).then_some(day)
 }
 
 /// The zone-temperature condition: `Some(true)` when any open sensor zone
@@ -307,13 +312,22 @@ fn fires(ev: &Value) -> bool {
             .is_none_or(|a| a.is_empty() || a == "ac1")
 }
 
-/// Events, for the controller to run every evaluation: updates which events
-/// are active (condition true) and fires at most one that just became
-/// active. Uses `st.local`; does nothing while the clock is unknown.
+/// Events, for the controller to run every evaluation: fires at most one
+/// event whose condition just became true and records it as active for the
+/// window it fired in (`AppState::monitor_active`: id → window day), so a
+/// restart within that window does not fire it again, but a later window
+/// does, even if ductbridge missed the gap between them. Another event that
+/// became true in the same evaluation is left inactive and fires on the
+/// next one. Does nothing while the clock is unknown, and while the API
+/// could not answer (discovery incomplete, unit offline), so stale
+/// readings never fire an event whose action could not be applied.
 pub fn tick(st: &BusState, now: Instant) -> Plan {
     let Some(l) = st.local else {
         return Plan::default();
     };
+    if crate::api::view(st, now).is_err() {
+        return Plan::default();
+    }
     let mut app = st.app.clone();
     let mut fire = None;
     for id in &st.app.monitors.monitors_order {
@@ -321,18 +335,25 @@ pub fn tick(st: &BusState, now: Instant) -> Plan {
             continue;
         };
         let ev = m.get("events").cloned().unwrap_or(Value::Null);
-        let armed = m.get("monitorEnabled").and_then(Value::as_bool) == Some(true)
-            && fires(&ev)
-            && in_window(m, l);
-        let was = st.app.monitor_active.contains(id);
-        let is = armed && zone_temp(st, &ev).unwrap_or(was);
-        if is {
-            app.monitor_active.insert(id.clone());
-        } else {
+        let window = (m.get("monitorEnabled").and_then(Value::as_bool) == Some(true) && fires(&ev))
+            .then(|| window_day(m, l))
+            .flatten();
+        let Some(day) = window else {
             app.monitor_active.remove(id);
-        }
-        if is && !was && fire.is_none() {
-            fire = Some(id.clone());
+            continue;
+        };
+        let was = st.app.monitor_active.get(id) == Some(&day);
+        let is = zone_temp(st, &ev).unwrap_or(was);
+        if !is {
+            app.monitor_active.remove(id);
+        } else if !was {
+            if fire.is_none() {
+                fire = Some(id.clone());
+                app.monitor_active.insert(id.clone(), day);
+            } else {
+                // Its turn comes next evaluation.
+                app.monitor_active.remove(id);
+            }
         }
     }
     let Some(id) = fire else {
@@ -459,7 +480,9 @@ mod tests {
         assert_eq!(d["myMonitors"]["monitors"]["m2"]["name"], "Cold");
         let s = set(&s, r#"{"id":"m1","name":""}"#).unwrap();
         assert_eq!(s.app.monitors.monitors_order, ["m2"]);
-        assert!(set(&s, r#"{"id":"m1","name":""}"#).is_err());
+        // Again (a retried request): succeeds, nothing changes.
+        let again = set(&s, r#"{"id":"m1","name":""}"#).unwrap();
+        assert_eq!(again.app.monitors, s.app.monitors);
     }
 
     #[test]
@@ -540,7 +563,7 @@ mod tests {
             ["0701abcde050101032c000100"]
         );
         let app = p.app.as_ref().unwrap();
-        assert!(app.monitor_active.contains("m1"));
+        assert!(app.monitor_active.contains_key("m1"));
         assert_eq!(
             app.monitors.monitors["m1"]["events"]["lastTriggeredTimestamp"],
             8_640_000 + 780 * 60
@@ -561,7 +584,7 @@ mod tests {
         // 25.4 °C: re-armed; hot again later fires again.
         zone2(&mut s2, true, 25.4);
         let p = tick(&s2, t);
-        assert!(!p.app.as_ref().unwrap().monitor_active.contains("m1"));
+        assert!(!p.app.as_ref().unwrap().monitor_active.contains_key("m1"));
         let mut s3 = apply(&s2, &p);
         zone2(&mut s3, true, 27.0);
         assert_eq!(tick(&s3, t).writes.len(), 1);
@@ -610,12 +633,12 @@ mod tests {
         let t = Instant::now();
         let s = hot(780, 1, 30.0);
         let s = apply(&s, &tick(&s, t));
-        assert!(s.app.monitor_active.contains("m1"));
+        assert!(s.app.monitor_active.contains_key("m1"));
         // Window closed: inactive. Next day's window opening while hot fires.
         let mut s2 = s.clone();
         s2.local = local(1100, 1);
         let s2 = apply(&s2, &tick(&s2, t));
-        assert!(!s2.app.monitor_active.contains("m1"));
+        assert!(!s2.app.monitor_active.contains_key("m1"));
         let mut s3 = s2.clone();
         s3.local = local(720, 2);
         assert_eq!(tick(&s3, t).writes.len(), 1);
@@ -650,10 +673,53 @@ mod tests {
         let p = tick(&s, Instant::now());
         assert!(p.writes.is_empty());
         let app = p.app.unwrap();
-        assert!(app.monitor_active.contains("m1"));
+        assert!(app.monitor_active.contains_key("m1"));
         assert!(app.monitors.monitors["m1"]["events"]
             .get("lastTriggeredTimestamp")
             .is_some());
+    }
+
+    #[test]
+    fn two_events_true_at_once_both_fire_in_turn() {
+        let t = Instant::now();
+        let s = hot(780, 1, 30.0);
+        let s = set(
+            &s,
+            &HOT.replace(r#""id":"m1","name":"Hot""#, r#""id":"m2","name":"Hot too""#),
+        )
+        .unwrap();
+        let p = tick(&s, t);
+        assert_eq!(p.writes.len(), 1);
+        let s = apply(&s, &p);
+        assert!(s.app.monitor_active.contains_key("m1"));
+        assert!(!s.app.monitor_active.contains_key("m2"), "waits its turn");
+        let p = tick(&s, t);
+        assert_eq!(p.writes.len(), 1, "m2 fires next evaluation");
+        assert!(p.log.iter().any(|l| l.contains("m2")));
+        let s = apply(&s, &p);
+        assert_eq!(tick(&s, t), Plan::default());
+    }
+
+    #[test]
+    fn fired_in_an_earlier_window_fires_again_in_a_later_one() {
+        let t = Instant::now();
+        // Fired on day 99; ductbridge was down when that window closed.
+        let mut s = hot(780, 1, 30.0);
+        s.app.monitor_active.insert("m1".into(), 99);
+        assert_eq!(tick(&s, t).writes.len(), 1);
+        // Fired earlier in this same window (a restart): not again.
+        s.app.monitor_active.insert("m1".into(), 100);
+        assert_eq!(tick(&s, t), Plan::default());
+    }
+
+    #[test]
+    fn nothing_fires_while_the_unit_is_offline() {
+        let s = hot(780, 1, 30.0);
+        // Long after the last register: offline.
+        let later = Instant::now() + std::time::Duration::from_secs(3600);
+        assert_eq!(tick(&s, later), Plan::default());
+        // Back online: fires then.
+        assert_eq!(tick(&s, Instant::now()).writes.len(), 1);
     }
 
     #[test]

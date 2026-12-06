@@ -143,7 +143,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 215 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 218 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -316,7 +316,8 @@ control must not depend on the internet).
   `/setScene` and `/runScene?json="id"` are the same handlers. Saving adds
   or updates a scene by `id` (`s` + letters/digits, ≤ 16), merging the
   fields sent over the stored ones (a new scene needs a name; names as other
-  names, ≤ 32); `name: ""` deletes it; at most 32 scenes, 8 KiB each.
+  names, ≤ 32); `name: ""` deletes it (also when already gone, so a
+  retried delete succeeds); at most 32 scenes, 8 KiB each.
   `aircons` is format-checked on save (types/ranges as `setAircon`; unknown
   fields kept); whether the system can take it is decided on run. `freshAir`
   is stored as `freshAirStatus`. Stored as sent (unknown fields, `lights`,
@@ -358,7 +359,8 @@ control must not depend on the internet).
   Sonos etc. are stored, never acted on.
 - Events (`AppState::monitors`, `src/monitors.rs`, MyPlace `myMonitors`):
   `GET /setMonitor?json={…}` adds or updates by id (1–16 letters/digits),
-  merging top-level fields; `name: ""` deletes; at most 32, 8 KiB each;
+  merging top-level fields; `name: ""` deletes (idempotent); at most 32,
+  8 KiB each;
   unknown fields kept. Reported as `myMonitors {monitors, monitorsOrder}`.
   Fields: `monitorEnabled`, `monitorSummary`, `activeDays` (bit 0 Sunday),
   `startTime`/`endTime` (minutes; equal = all day; a window crossing
@@ -366,9 +368,13 @@ control must not depend on the internet).
   `events.zoneTempEnabled` fires (`zoneTempThresholdValue`,
   `zoneTempBelowThresholdSelected`, `zoneTempAirconId` "ac1" or none): any
   open sensor zone past the threshold, inside the days/window, edge-
-  triggered (`AppState::monitor_active`; re-armed once every such zone is
-  back by 0.5 °C or the window closes; the window opening while past it
-  counts as an edge). Firing records `events.lastTriggeredTimestamp` (Unix
+  triggered (`AppState::monitor_active`: id → local day its window started,
+  so a restart in the same window does not refire but a later window does,
+  even if the gap was missed; re-armed once every such zone is back by
+  0.5 °C; the window opening while past it counts as an edge). One firing
+  per evaluation; another event true at the same time stays inactive and
+  fires on the next. Not evaluated while `api::view` fails (discovery
+  incomplete, unit offline). Firing records `events.lastTriggeredTimestamp` (Unix
   seconds, unverified unit; kept over client saves) and applies
   `actions.aircons` when `actions.airconsEnabled`, through
   `scenes::apply` (MyUndo first, unsupported settings left out). Other
@@ -587,8 +593,11 @@ the tablet API (`getSystemData`, `setAircon`, `runScene`, `setScene`, and
 `setMonitor`, which needs ductbridge 0.11). Scenes and Events screens (app
 bar) add, edit and delete them (`ui/scenes_screen.dart`,
 `ui/events_screen.dart`, shared `ui/schedule_widgets.dart`); editors only
-send the fields they edit and keep unknown ones; built-in scenes keep their
-name and send only `aircons` (cleared = `{}`). Home (`LocalEndpoint`): direct HTTP, refuses
+send the fields they edit and keep unknown ones (an existing event keeps
+its `zoneTempEnabled` and `zoneTempAirconId`); a new item's id is chosen
+once per editor, so a retried save never duplicates; a scene's off time is
+independent of its schedule and must be after a scheduled start; built-in
+scenes keep their name and send only `aircons` (cleared = `{}`). Home (`LocalEndpoint`): direct HTTP, refuses
 non-private addresses on every request (names are resolved; every address
 must be private). Remote (`AccessEndpoint`): Cloudflare Access, HTTPS +
 `CF-Access-Client-Id/Secret` headers, token only in the platform keystore
