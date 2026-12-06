@@ -162,7 +162,8 @@ pub struct ZoneState {
     pub percent: u8,
     pub sensor_type: u8,
     pub set_temp: f32,
-    /// None until a sensor is attached and reporting.
+    /// None until a sensor is attached and reporting; a 0.0 reading counts
+    /// as none.
     pub measured_temp: Option<f32>,
 }
 
@@ -188,7 +189,8 @@ impl ZoneState {
         if p[5] > 9 {
             return Err(RegError::OutOfRange("measured decimal"));
         }
-        let measured_temp = if p[2] == 0 && p[4] == 0 && p[5] == 0 {
+        // A sensor that has not sent a reading yet reports 0.0 (spec 8.4).
+        let measured_temp = if p[4] == 0 && p[5] == 0 {
             None
         } else {
             Some(p[4] as f32 + p[5] as f32 / 10.0)
@@ -598,6 +600,16 @@ mod tests {
         assert!(ZoneConfig::decode(&rec("0703abcde0402056417010050")).is_err()); // motion 23
         assert!(ZoneConfig::decode(&rec("0703abcde0402056402030050")).is_err());
         // config 3
+    }
+
+    #[test]
+    fn a_sensor_zone_reporting_zero_has_no_reading() {
+        // aa_interop 08-examples.md 8.4: "RF sensor (01), no temp yet".
+        let z = ZoneState::decode(&rec("0703abcde0301e40130000000")).unwrap();
+        assert_eq!(z.sensor_type, 1);
+        assert_eq!(z.measured_temp, None);
+        let z = ZoneState::decode(&rec("0703abcde0301e40130000100")).unwrap();
+        assert_eq!(z.measured_temp, Some(0.1));
     }
 
     #[test]

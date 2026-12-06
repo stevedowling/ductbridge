@@ -1265,6 +1265,20 @@ mod tests {
     }
 
     #[test]
+    fn a_sensor_zone_with_no_reading_yet_is_not_a_cold_room() {
+        // A sensor that has not sent a reading reports 0.0 (aa_interop 8.4).
+        let zones = [
+            z(1, true, 100, true, 24.0, Some(23.5)),
+            z(2, true, 100, true, 24.0, Some(23.5)),
+            z(3, true, 100, true, 24.0, Some(0.0)),
+        ];
+        let st = bus(&s(true, MODE_COOL, 24.0, 1), &zones, my_auto(true));
+        let p = evaluate(&st, Instant::now(), at(NOON));
+        assert!(!p.log.iter().any(|l| l.contains("switching to heat")));
+        assert!(status_write(&p).is_none_or(|sw| sw[1] == MODE_COOL));
+    }
+
+    #[test]
     fn my_auto_ties_stay_in_mode_and_in_range_keeps_it() {
         let zones = [
             z(1, true, 100, true, 24.0, Some(27.0)), // too hot
