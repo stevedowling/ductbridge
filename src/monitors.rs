@@ -116,10 +116,8 @@ fn check(m: &Map<String, Value>) -> Result<(), String> {
             return Err(format!("event activeDays {v} invalid (bitmask 0-127)"));
         }
     }
-    for k in ["monitorEnabled"] {
-        if m.get(k).is_some_and(|v| !v.is_boolean()) {
-            return Err(format!("event {k} must be true or false"));
-        }
+    if m.get("monitorEnabled").is_some_and(|v| !v.is_boolean()) {
+        return Err("event monitorEnabled must be true or false".into());
     }
     if m.get("monitorSummary").is_some_and(|v| !v.is_string()) {
         return Err("event monitorSummary must be a string".into());
