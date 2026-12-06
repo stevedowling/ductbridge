@@ -1,0 +1,62 @@
+name: App release
+
+# On every merge to main that touches the app: run the app checks and
+# builds once, and if the version in app/pubspec.yaml has no app-v tag yet,
+# tag it and publish a release with the APK and the Linux bundle.
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/app.yml", ".github/workflows/app-release.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: app-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    uses: ./.github/workflows/app.yml
+    secrets: inherit # Android signing key
+
+  release:
+    needs: app
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and the release
+    steps:
+      - uses: actions/checkout@v7
+      - name: Version
+        id: v
+        run: |
+          # "1.2.3+4" → app-v1.2.3 (the build number is not part of the tag)
+          v=$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' app/pubspec.yaml | head -n1)
+          test -n "$v"
+          echo "tag=app-v$v" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/app-v$v" > /dev/null; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::app-v$v is already released; bump the version in app/pubspec.yaml to release"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v7
+        if: steps.v.outputs.new == 'true'
+        with:
+          pattern: ductbridge-app-*
+          path: dist
+          merge-multiple: true
+      - name: Name the APK
+        if: steps.v.outputs.new == 'true'
+        run: mv dist/app-release.apk "dist/ductbridge-${{ steps.v.outputs.tag }}.apk"
+      - uses: softprops/action-gh-release@v3
+        if: steps.v.outputs.new == 'true'
+        with:
+          tag_name: ${{ steps.v.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Companion app ${{ steps.v.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/*.apk
+            dist/*.tar.gz

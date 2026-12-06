@@ -1,0 +1,63 @@
+name: Release
+
+# On every merge to main: run CI (tests and the Pi build) once, and if the
+# version in Cargo.toml has no tag yet, tag it and publish a release with
+# the Pi binaries. Merges that do not bump the version only run CI.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "app/**"
+      - ".github/workflows/app.yml"
+      - ".github/workflows/app-release.yml"
+      - "**.md"
+  workflow_dispatch:
+
+# Queue, never cancel: a release half done is worse than a late one.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and the release
+    steps:
+      - uses: actions/checkout@v7
+      - name: Version
+        id: v
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          test -n "$v"
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$v" > /dev/null; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::v$v is already released; bump the version in Cargo.toml to release"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v7
+        if: steps.v.outputs.new == 'true'
+        with:
+          name: ductbridge-aarch64
+          path: dist
+      - uses: softprops/action-gh-release@v3
+        if: steps.v.outputs.new == 'true'
+        with:
+          tag_name: ${{ steps.v.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ductbridge ${{ steps.v.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/target/aarch64-unknown-linux-gnu/release/ductbridge
+            dist/target/aarch64-unknown-linux-gnu/release/ductbridge-monitor
+            dist/packaging/ductbridge.service
+            dist/packaging/ductbridge.conf

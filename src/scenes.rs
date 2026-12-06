@@ -201,7 +201,7 @@ fn built_in_name(id: &str) -> Option<&'static str> {
 /// Format-only checks of a scene's aircon settings on save: types and
 /// ranges, as `setAircon` would accept them. Whether this system can take
 /// them (zones, sensors) is decided when the scene runs.
-fn check_aircons(v: &Value) -> Result<(), String> {
+pub(crate) fn check_aircons(v: &Value) -> Result<(), String> {
     let ac = v.as_object().ok_or("aircons must be an object")?;
     for (key, ac1) in ac {
         let ac1 = ac1
@@ -261,7 +261,7 @@ fn check_aircons(v: &Value) -> Result<(), String> {
 }
 
 /// Store `freshAir` (sent by some app versions) as `freshAirStatus`.
-fn normalize_fresh_air(aircons: &mut Value) {
+pub(crate) fn normalize_fresh_air(aircons: &mut Value) {
     let Some(ac) = aircons.as_object_mut() else {
         return;
     };
@@ -313,11 +313,14 @@ pub fn set_scene(query: &str, st: &BusState, now: Instant) -> Result<Plan, Strin
         check_aircons(a)?;
     }
     if name.and_then(Value::as_str) == Some("") {
-        if scenes.scenes.remove(&id).is_none() {
-            return Err(format!("no scene {id}"));
-        }
+        // Deleting one already gone succeeds (a retried request).
+        let gone = scenes.scenes.remove(&id).is_none();
         scenes.scenes_order.retain(|s| *s != id);
-        log.push(format!("scene {id} deleted"));
+        log.push(if gone {
+            format!("scene {id} already deleted")
+        } else {
+            format!("scene {id} deleted")
+        });
         return Ok(Plan {
             app: Some(app),
             log,
@@ -522,6 +525,35 @@ fn scene_request(st: &BusState, scene: &Value) -> Result<(Value, Vec<String>), S
     Ok((serde_json::json!({ "ac1": ac1 }), skipped))
 }
 
+/// Apply scene-shaped aircon settings (`{"aircons":{"ac1":…}}`) through
+/// `setAircon`, leaving out what the system cannot take (warned), and with
+/// `undo` first save the current state into MyUndo. Shared by scenes and
+/// events ([`crate::monitors`]); `what` names the source in the log.
+pub(crate) fn apply(
+    st: &BusState,
+    what: &str,
+    scene: &Value,
+    undo: bool,
+    now: Instant,
+) -> Result<Plan, String> {
+    let (req, skipped) = scene_request(st, scene)?;
+    let mut plan = crate::api::set_aircon(&format!("json={req}"), st, now)?;
+    plan.log.push(format!("{what} run"));
+    for s in skipped {
+        plan.warnings
+            .push(format!("{what}: left out {s}: this system cannot take it"));
+    }
+    // MyUndo: what this run replaces, so it can be undone (hidden: built-ins
+    // are never in scenesOrder).
+    if undo {
+        if let Some(snap) = snapshot(st) {
+            let app = plan.app.get_or_insert_with(|| st.app.clone());
+            app.scenes.scenes.insert(UNDO.into(), snap);
+        }
+    }
+    Ok(plan)
+}
+
 /// Run a scene now: apply its aircon settings, and schedule its stop time.
 pub fn run(st: &BusState, id: &str, now: Instant) -> Result<Plan, String> {
     let not_set_up = || {
@@ -548,23 +580,9 @@ pub fn run(st: &BusState, id: &str, now: Instant) -> Result<Plan, String> {
     if built_in_name(id).is_some() && empty {
         return not_set_up();
     }
-    let (req, skipped) = scene_request(st, &scene)?;
-    let mut plan = crate::api::set_aircon(&format!("json={req}"), st, now)?;
     let name = scene.get("name").and_then(Value::as_str).unwrap_or(id);
-    plan.log.push(format!("scene {id} ({name}) run"));
-    for what in skipped {
-        plan.warnings.push(format!(
-            "scene {id}: left out {what}: this system cannot take it"
-        ));
-    }
+    let mut plan = apply(st, &format!("scene {id} ({name})"), &scene, id != UNDO, now)?;
     let mut app = plan.app.take().unwrap_or_else(|| st.app.clone());
-    // MyUndo: what this run replaces, so it can be undone (hidden: built-ins
-    // are never in scenesOrder).
-    if id != UNDO {
-        if let Some(undo) = snapshot(st) {
-            app.scenes.scenes.insert(UNDO.into(), undo);
-        }
-    }
     if scene.get("airconStopTimeEnabled").and_then(Value::as_bool) == Some(true) {
         let stop = scene
             .get("airconStopTime")
@@ -695,6 +713,7 @@ mod tests {
             minute,
             weekday,
             day,
+            unix: day as u64 * 86_400 + minute as u64 * 60,
         })
     }
 
@@ -753,7 +772,9 @@ mod tests {
         let s = set(&s, r#"{"id":"s10001","name":""}"#).unwrap();
         assert_eq!(s.app.scenes.scenes_order, ["s10002"]);
         assert!(!s.app.scenes.scenes.contains_key("s10001"));
-        assert!(set(&s, r#"{"id":"s10001","name":""}"#).is_err());
+        // Again (a retried request): succeeds, nothing changes.
+        let again = set(&s, r#"{"id":"s10001","name":""}"#).unwrap();
+        assert_eq!(again.app.scenes, s.app.scenes);
     }
 
     #[test]

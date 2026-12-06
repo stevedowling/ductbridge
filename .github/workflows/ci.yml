@@ -1,8 +1,22 @@
 name: CI
 
+# Pull requests only; on main this runs inside release.yml (one run per
+# merge, not two). Docs-only and app-only changes skip it.
 on:
-  push:
   pull_request:
+    paths-ignore: ["app/**", ".github/workflows/app.yml", "**.md"]
+  workflow_call:
+  workflow_dispatch:
+
+# A newer push to the same pull request cancels the older run. (Not keyed
+# on github.workflow: called from release.yml that is the caller's name,
+# and sharing its group would deadlock.)
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -12,6 +26,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
@@ -20,13 +35,12 @@ jobs:
     # 64-bit Raspberry Pi OS (Pi 3/4/5)
     needs: test
     runs-on: ubuntu-latest
-    permissions:
-      contents: write # attach binaries to releases
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
       - run: cargo build --release --target aarch64-unknown-linux-gnu
         env:
@@ -38,12 +52,3 @@ jobs:
             target/aarch64-unknown-linux-gnu/release/ductbridge
             target/aarch64-unknown-linux-gnu/release/ductbridge-monitor
             packaging/
-      - name: Attach to release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            target/aarch64-unknown-linux-gnu/release/ductbridge
-            target/aarch64-unknown-linux-gnu/release/ductbridge-monitor
-            packaging/ductbridge.service
-            packaging/ductbridge.conf

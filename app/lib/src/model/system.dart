@@ -50,7 +50,14 @@ enum Fan {
 }
 
 class SystemData {
-  SystemData._(this.raw, this.name, this.aircon, this.scenes);
+  SystemData._(
+    this.raw,
+    this.name,
+    this.aircon,
+    this.scenes,
+    this.editableScenes,
+    this.monitors,
+  );
 
   /// The whole reply, kept so pending changes can be overlaid on it.
   final Map<String, Object?> raw;
@@ -59,6 +66,20 @@ class SystemData {
 
   /// Scenes worth showing, in display order (see [_scenes]).
   final List<Scene> scenes;
+
+  /// Scenes that can be edited: custom ones in `scenesOrder` order, then
+  /// the built-ins MyWelcome, MyGoodbye, MyEco and MySunset (set up or not).
+  final List<Scene> editableScenes;
+
+  /// Events (`myMonitors`), in `monitorsOrder` order.
+  final List<Monitor> monitors;
+
+  Monitor? monitor(String id) {
+    for (final m in monitors) {
+      if (m.id == id) return m;
+    }
+    return null;
+  }
 
   /// Null when [json] is not a ductbridge (or tablet) reply with an aircon.
   static SystemData? tryParse(Object? json) {
@@ -74,6 +95,8 @@ class SystemData {
       _str(system['name']) ?? 'ductbridge',
       aircon,
       _scenes(_map(json['myScenes'])),
+      _scenes(_map(json['myScenes']), editable: true),
+      _monitors(_map(json['myMonitors'])),
     );
   }
 
@@ -261,10 +284,30 @@ class Zone {
 }
 
 class Scene {
-  const Scene({required this.id, required this.name, required this.builtIn});
+  const Scene({
+    required this.id,
+    required this.name,
+    required this.builtIn,
+    this.raw = const {},
+  });
 
   final String id;
   final String name;
+
+  /// The scene as ductbridge reported it.
+  final Map<String, Object?> raw;
+
+  /// `aircons.ac1`: `info` (state, mode, fan, setTemp, …) and `zones`.
+  Map<String, Object?> get aircon =>
+      _map(_map(raw['aircons'])?['ac1']) ?? const {};
+
+  bool get timerEnabled => raw['timerEnabled'] == true;
+
+  /// Minutes after midnight.
+  int get startTime => (_int(raw['startTime']) ?? 0).clamp(0, 1439);
+  int get activeDays => (_int(raw['activeDays']) ?? 0) & 0x7f;
+  bool get stopEnabled => raw['airconStopTimeEnabled'] == true;
+  int get stopTime => (_int(raw['airconStopTime']) ?? 0).clamp(0, 1439);
 
   /// One of ductbridge's built-in scenes (s0 undo, s1–s4).
   final bool builtIn;
@@ -276,7 +319,8 @@ const _builtIns = {'s0', 's1', 's2', 's3', 's4'};
 
 /// Custom scenes in `scenesOrder` order, then built-ins that would change
 /// the aircon (others do nothing in ductbridge), then undo if it exists.
-List<Scene> _scenes(Map<String, Object?>? my) {
+/// With [editable]: every stored built-in s1–s4, and no undo.
+List<Scene> _scenes(Map<String, Object?>? my, {bool editable = false}) {
   if (my == null) return const [];
   final scenes = _map(my['scenes']) ?? const {};
   final order = my['scenesOrder'];
@@ -285,7 +329,7 @@ List<Scene> _scenes(Map<String, Object?>? my) {
   Scene? make(String id, {required bool builtIn}) {
     final s = _map(scenes[id]);
     if (s == null) return null;
-    return Scene(id: id, name: _str(s['name']) ?? id, builtIn: builtIn);
+    return Scene(id: id, name: _str(s['name']) ?? id, builtIn: builtIn, raw: s);
   }
 
   if (order is List) {
@@ -298,11 +342,132 @@ List<Scene> _scenes(Map<String, Object?>? my) {
   for (final id in ['s1', 's2', 's3', 's4']) {
     final s = _map(scenes[id]);
     final ac1 = _map(_map(s?['aircons'])?['ac1']);
-    if (ac1 != null && ac1.isNotEmpty) out.add(make(id, builtIn: true)!);
+    if (editable || (ac1 != null && ac1.isNotEmpty)) {
+      final b = make(id, builtIn: true);
+      if (b != null) out.add(b);
+    }
   }
+  if (editable) return out;
   final undo = make('s0', builtIn: true);
   if (undo != null) out.add(undo);
   return out;
+}
+
+/// Days of the week as `activeDays` bits: bit 0 = Sunday.
+const weekdayLetters = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/// An event (MyPlace `myMonitors`): when a zone temperature crosses a
+/// threshold inside its days and hours, apply aircon settings.
+///
+/// ductbridge only acts on the zone-temperature trigger and the aircon
+/// action; others (from the official app) are kept in [raw] and shown as
+/// such, and saving from this app never removes them.
+class Monitor {
+  Monitor._({
+    required this.raw,
+    required this.id,
+    required this.name,
+    required this.enabled,
+    required this.summary,
+    required this.activeDays,
+    required this.startTime,
+    required this.endTime,
+    required this.zoneTemp,
+    required this.threshold,
+    required this.below,
+    required this.airconAction,
+    required this.action,
+    required this.lastTriggered,
+    required this.otherTriggers,
+  });
+
+  /// The event as ductbridge reported it.
+  final Map<String, Object?> raw;
+  final String id;
+  final String name;
+  final bool enabled;
+  final String summary;
+
+  /// Bit 0 = Sunday … bit 6 = Saturday.
+  final int activeDays;
+
+  /// Minutes after midnight; equal means all day.
+  final int startTime;
+  final int endTime;
+
+  /// The zone-temperature trigger is on.
+  final bool zoneTemp;
+  final double threshold;
+
+  /// Fire when a zone goes below [threshold] (else above).
+  final bool below;
+
+  /// The aircon action is on.
+  final bool airconAction;
+
+  /// `actions.aircons.ac1.info`: state, mode, fan, setTemp.
+  final Map<String, Object?> action;
+
+  /// When it last fired, if ever.
+  final DateTime? lastTriggered;
+
+  /// Other triggers or actions switched on (stored, never fired).
+  final List<String> otherTriggers;
+
+  bool get allDay => startTime == endTime;
+
+  static Monitor? _parse(String id, Map<String, Object?>? j) {
+    if (j == null) return null;
+    final events = _map(j['events']) ?? const {};
+    final actions = _map(j['actions']) ?? const {};
+    final info =
+        _map(_map(_map(actions['aircons'])?['ac1'])?['info']) ?? const {};
+    final ts = _int(events['lastTriggeredTimestamp']);
+    List<String> others(Map<String, Object?> m, String supported) => [
+      for (final e in m.entries)
+        if (e.key.endsWith('Enabled') && e.key != supported && e.value == true)
+          e.key.substring(0, e.key.length - 'Enabled'.length),
+    ];
+    return Monitor._(
+      raw: j,
+      id: id,
+      name: _str(j['name']) ?? id,
+      enabled: j['monitorEnabled'] == true,
+      summary: _str(j['monitorSummary']) ?? '',
+      activeDays: (_int(j['activeDays']) ?? 0) & 0x7f,
+      startTime: (_int(j['startTime']) ?? 0).clamp(0, 1439),
+      endTime: (_int(j['endTime']) ?? 0).clamp(0, 1439),
+      zoneTemp: events['zoneTempEnabled'] == true,
+      threshold: _num(events['zoneTempThresholdValue']) ?? 26,
+      below: events['zoneTempBelowThresholdSelected'] == true,
+      airconAction: actions['airconsEnabled'] == true,
+      action: info,
+      lastTriggered: ts == null || ts <= 0
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(ts * 1000),
+      otherTriggers: [
+        ...others(events, 'zoneTempEnabled'),
+        ...others(actions, 'airconsEnabled'),
+      ],
+    );
+  }
+}
+
+/// Events in `monitorsOrder` order, then any not listed.
+List<Monitor> _monitors(Map<String, Object?>? my) {
+  if (my == null) return const [];
+  final all = _map(my['monitors']) ?? const {};
+  final order = my['monitorsOrder'];
+  final ids = <String>[
+    if (order is List) ...order.whereType<String>(),
+    ...all.keys,
+  ];
+  final seen = <String>{};
+  return [
+    for (final id in ids)
+      if (seen.add(id)) ?Monitor._parse(id, _map(all[id])),
+  ];
 }
 
 Map<String, Object?>? _map(Object? v) => v is Map<String, Object?> ? v : null;

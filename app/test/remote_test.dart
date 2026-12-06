@@ -57,6 +57,18 @@ class _Script implements AirconApi {
   }
 
   @override
+  Future<void> setMonitor(Map<String, Object?> monitor) async {
+    if (fail != null) throw fail!;
+    sets.add({'monitor': monitor});
+  }
+
+  @override
+  Future<void> setScene(Map<String, Object?> scene) async {
+    if (fail != null) throw fail!;
+    sets.add({'scene': scene});
+  }
+
+  @override
   Via? get via => null;
 
   @override

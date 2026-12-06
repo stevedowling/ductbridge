@@ -69,6 +69,12 @@ abstract interface class AirconApi {
   Future<void> setAircon(Map<String, Object?> aircon);
   Future<void> runScene(String id);
 
+  /// Adds or updates an event (merged by id); `name: ""` deletes it.
+  Future<void> setMonitor(Map<String, Object?> monitor);
+
+  /// Adds or updates a scene (merged by id); `name: ""` deletes it.
+  Future<void> setScene(Map<String, Object?> scene);
+
   /// The route the last successful request took; null before one.
   Via? get via;
   void close();
@@ -76,8 +82,8 @@ abstract interface class AirconApi {
 
 /// Talks to ductbridge's tablet API (port 2025).
 ///
-/// Only the requests the official apps make are used, so the app works the
-/// same against any ductbridge version.
+/// Only the requests the official apps make are used (plus `setMonitor`,
+/// which needs ductbridge 0.11 or later).
 ///
 /// For a [LocalEndpoint], every request first resolves the host and checks
 /// it is on a private network ([resolvePrivate]), then connects to that
@@ -131,6 +137,15 @@ class DuctbridgeClient implements AirconApi {
   /// `GET /runScene?json="id"`.
   @override
   Future<void> runScene(String id) => _ack('/runScene', id);
+
+  /// `GET /setScene?json={scene}`.
+  @override
+  Future<void> setScene(Map<String, Object?> scene) => _ack('/setScene', scene);
+
+  /// `GET /setMonitor?json={event}`.
+  @override
+  Future<void> setMonitor(Map<String, Object?> monitor) =>
+      _ack('/setMonitor', monitor);
 
   Future<void> _ack(String path, Object? body) async {
     final reply = await _get(path, jsonParam: body);

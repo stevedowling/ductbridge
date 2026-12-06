@@ -67,8 +67,9 @@ cargo run --bin ductbridge -- --simulate --http-bind 127.0.0.1:2025 --state-file
 Installing on a Pi as a systemd service: [packaging/INSTALL.md](packaging/INSTALL.md).
 
 CI runs `cargo fmt`, `clippy` and tests, then cross-compiles for 64-bit
-Raspberry Pi OS (`aarch64-unknown-linux-gnu`). Push a `v*` tag to attach the
-binaries to a GitHub release.
+Raspberry Pi OS (`aarch64-unknown-linux-gnu`), on pull requests and again on
+merge to main. A merge whose `Cargo.toml` version has no `v` tag yet is
+tagged and released with the binaries: bump the version to release.
 
 ## Acknowledgements
 

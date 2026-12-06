@@ -51,6 +51,7 @@ src/sim.rs        simulated control box (pure SimBox + SimLink) for --simulate
 src/probe.rs      read-only probe of a legacy XML box (--probe FILE; pure + scrub)
 src/pairing.rs    wireless sensor pairing via register 12 (web app, register boxes; pure)
 src/scenes.rs     scenes (myScenes): add/edit/delete via /setScene, kept in the state file
+src/monitors.rs   events (myMonitors): /setMonitor, zone-temperature trigger → aircon settings
 src/settings.rs   ductbridge's own settings (MySleep$aver, MyFan) for the web app (pure)
 src/web.rs        web app at /ductbridge/ (embedded src/web/index.html) and its login
 src/legacy.rs     legacy XML transport: XML replies → register records, register
@@ -62,8 +63,10 @@ src/bin/ductbridge.rs           bus daemon (opens port, reconnects, runs bridge)
 src/bin/ductbridge-monitor.rs   listen-only bus monitor (never transmits)
 packaging/        systemd unit, example config, INSTALL.md, pitest.py (on-Pi checks)
 app/              Flutter companion app (Android, iOS, Linux); see app/README.md
-.github/workflows/ci.yml        fmt, clippy, test, aarch64 cross-build, release on v* tag
-.github/workflows/app.yml       app: format, analyze, test; Linux, APK, iOS builds
+.github/workflows/ci.yml        fmt, clippy, test, aarch64 cross-build (PRs; called on main)
+.github/workflows/app.yml       app: format, analyze, test; Linux, APK, iOS builds (app PRs)
+.github/workflows/release.yml   merge to main: ci.yml, then tag v<Cargo version> + release if new
+.github/workflows/app-release.yml  merge to main touching app/: app.yml, then app-v<pubspec> release
 ```
 
 ## Protocol facts (confirmed)
@@ -140,7 +143,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 207 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 219 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -313,7 +316,8 @@ control must not depend on the internet).
   `/setScene` and `/runScene?json="id"` are the same handlers. Saving adds
   or updates a scene by `id` (`s` + letters/digits, ≤ 16), merging the
   fields sent over the stored ones (a new scene needs a name; names as other
-  names, ≤ 32); `name: ""` deletes it; at most 32 scenes, 8 KiB each.
+  names, ≤ 32); `name: ""` deletes it (also when already gone, so a
+  retried delete succeeds); at most 32 scenes, 8 KiB each.
   `aircons` is format-checked on save (types/ranges as `setAircon`; unknown
   fields kept); whether the system can take it is decided on run. `freshAir`
   is stored as `freshAirStatus`. Stored as sent (unknown fields, `lights`,
@@ -353,6 +357,31 @@ control must not depend on the internet).
   a day in `activeDays` within 5 min after `startTime`, once a day
   (`AppState::scene_last_run`), one scene per evaluation. Lights, things,
   Sonos etc. are stored, never acted on.
+- Events (`AppState::monitors`, `src/monitors.rs`, MyPlace `myMonitors`):
+  `GET /setMonitor?json={…}` adds or updates by id (1–16 letters/digits),
+  merging top-level fields; `name: ""` deletes (idempotent); at most 32,
+  8 KiB each;
+  unknown fields kept. Reported as `myMonitors {monitors, monitorsOrder}`.
+  Fields: `monitorEnabled`, `monitorSummary`, `activeDays` (bit 0 Sunday),
+  `startTime`/`endTime` (minutes; equal = all day; a window crossing
+  midnight belongs to the day it started), `events`, `actions`. Only
+  `events.zoneTempEnabled` fires (`zoneTempThresholdValue`,
+  `zoneTempBelowThresholdSelected`, `zoneTempAirconId` "ac1" or none): any
+  open sensor zone (within the reported zone count) past the threshold,
+  inside the days/window, edge-
+  triggered (`AppState::monitor_active`: id → local day its window started,
+  so a restart in the same window does not refire but a later window does,
+  even if the gap was missed; re-armed once every such zone is back by
+  0.5 °C; the window opening while past it counts as an edge). One firing
+  per evaluation; another event true at the same time stays inactive and
+  fires on the next. Not evaluated while `api::view` fails (discovery
+  incomplete, unit offline). Firing records `events.lastTriggeredTimestamp` (Unix
+  seconds, unverified unit; kept over client saves) and applies
+  `actions.aircons` when `actions.airconsEnabled`, through
+  `scenes::apply` (MyUndo first, unsupported settings left out). Other
+  `…Enabled` triggers/actions are stored and logged once on save, never
+  fired. `monitors::tick` runs in the controller each evaluation (one
+  firing per evaluation) and needs `BusState::local` (NTP-synced clock).
 - Timers: `countDownToOn/Off` minutes (int or numeric string, ≤ 720); at 0
   turn on/off. Setting one does not clear the other (unverified).
 - Climate control (`climateControlModeEnabled`): when on, cool/heat, not
@@ -516,7 +545,7 @@ MyFan (`fanSpeed=5`).
   (`<ack>1</ack>`) and refuses a made-up field (`<ack>0</ack>`); whether it
   clears an active warning is not known yet.
 
-Not tested yet on a real box: scenes from the app (add, edit, run, timer,
+Not tested yet on a real box: events (myMonitors) firing, scenes from the app (add, edit, run, timer,
 stop time), MySleep$aver overnight, MyAuto with rooms both too hot and too
 cold, climate control, filter reset with the warning on, fresh air (that
 box has none), MyFan's speed choices, Home Assistant, and the app over the
@@ -525,6 +554,10 @@ VPN. Nothing has been tested on a newer (register) box.
 ### Verify on install day
 
 Each logs a line containing "unverified" when it acts.
+
+- Events: what the official app sends to `/setMonitor` (field names as
+  implemented?), and whether it reads `lastTriggeredTimestamp` as Unix
+  seconds; an event fires once when a room crosses its threshold.
 
 - Timers: whether the original tablet also kept both running.
 - `/setMySystem` is what the app uses to rename the system (renaming
@@ -557,8 +590,17 @@ Each logs a line containing "unverified" when it acts.
 ## Companion app (`app/`)
 
 Flutter (3.50, `package:material_ui`), Android, iOS and Linux. Uses only
-the tablet API (`getSystemData`, `setAircon`, `runScene`), so it needs no
-ductbridge changes. Home (`LocalEndpoint`): direct HTTP, refuses
+the tablet API (`getSystemData`, `setAircon`, `runScene`, `setScene`, and
+`setMonitor`, which needs ductbridge 0.11). Scenes and Events screens (app
+bar) add, edit and delete them (`ui/scenes_screen.dart`,
+`ui/events_screen.dart`, shared `ui/schedule_widgets.dart`); editors only
+send the fields they edit and keep unknown ones (an existing event keeps
+its `zoneTempEnabled`, `zoneTempAirconId`, and gets no `ac1` action it did
+not have; a scene keeps its stored start/off times while their switches
+are off); a new item's id is chosen
+once per editor, so a retried save never duplicates; a scene's off time is
+independent of its schedule and must be after a scheduled start; built-in
+scenes keep their name and send only `aircons` (cleared = `{}`). Home (`LocalEndpoint`): direct HTTP, refuses
 non-private addresses on every request (names are resolved; every address
 must be private). Remote (`AccessEndpoint`): Cloudflare Access, HTTPS +
 `CF-Access-Client-Id/Secret` headers, token only in the platform keystore

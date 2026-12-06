@@ -4,7 +4,8 @@ A companion app for phones, tablets and Linux desktops that controls a
 ductbridge. Built with Flutter: Android, iOS and Linux from one code base.
 
 It uses ductbridge's tablet API (port 2025), the same requests the official
-apps and Home Assistant make, so it needs nothing new on the Pi.
+apps and Home Assistant make. Editing events needs ductbridge 0.11 or later
+(`/setMonitor`); everything else works with older versions.
 
 ## What it does
 
@@ -16,7 +17,15 @@ apps and Home Assistant make, so it needs nothing new on the Pi.
 - Timers to turn the unit on or off later.
 - Comfort features ductbridge offers on the system: climate control, quiet
   night, smart fan, fresh air. Features ductbridge does not report are hidden.
-- Scenes: runs the scenes saved on ductbridge, and undoes the last one.
+- Scenes: runs the scenes saved on ductbridge, and undoes the last one. The
+  Scenes screen (app bar) adds, edits and deletes them: aircon and zone
+  settings (each "No change" or a value), and a schedule (days, start time,
+  optional off time). The built-ins MyWelcome, MyGoodbye, MyEco and MySunset
+  keep their names; set them up or clear them.
+- Events (app bar): when any open room with a sensor goes above or below a
+  temperature, on chosen days and hours, apply aircon settings. Switch each
+  on or off from the list. Triggers and actions set in another app are kept
+  but ductbridge does not act on them (the editor says so).
 - Filter reminder with reset, and the unit's error code.
 
 Changes show at once and are confirmed by the next poll (every 4 s while the
@@ -80,9 +89,12 @@ flutter build ios --release      # iOS (on a Mac, with your signing team set in 
 ```
 
 CI (`.github/workflows/app.yml`) checks formatting, analysis and tests, and
-builds a Linux bundle and an Android APK as artifacts. Pushing an `app-v*`
-tag (e.g. `app-v1.1.0`) also attaches both to a GitHub release. The iOS build there is a compile
-check only; installing on an iPhone needs your own Apple developer signing.
+builds a Linux bundle and an Android APK as artifacts, on pull requests that
+touch the app. On merge to main, `app-release.yml` runs the same checks and,
+if the `version` in `pubspec.yaml` has no `app-v` tag yet (e.g.
+`app-v1.1.0`), tags it and attaches both to a GitHub release: bump the
+version to release. The iOS build there is a compile check only; installing
+on an iPhone needs your own Apple developer signing.
 
 ### Android signing
 
