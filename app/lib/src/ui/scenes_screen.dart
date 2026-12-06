@@ -112,9 +112,10 @@ class _SceneEditorState extends State<SceneEditor> {
   );
   late bool _timer = s?.timerEnabled ?? false;
   late int _days = s?.activeDays ?? 0x3e;
-  late int _start = s?.timerEnabled == true ? s!.startTime : 7 * 60;
+  // Stored times are kept even while their switch is off.
+  late int _start = s?.raw['startTime'] is num ? s!.startTime : 7 * 60;
   late bool _stop = s?.stopEnabled ?? false;
-  late int _stopTime = s?.stopEnabled == true ? s!.stopTime : 8 * 60;
+  late int _stopTime = s?.raw['airconStopTime'] is num ? s!.stopTime : 8 * 60;
   bool _saving = false;
 
   AirconController get c => widget.controller;

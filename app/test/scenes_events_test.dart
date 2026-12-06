@@ -214,7 +214,14 @@ void main() {
             'zoneTempAirconId': 'ac2',
             'motionEnabled': true,
           },
-          'actions': {'airconsEnabled': false},
+          'actions': {
+            'airconsEnabled': true,
+            'aircons': {
+              'ac2': {
+                'info': {'state': 'off'},
+              },
+            },
+          },
         },
       },
       'monitorsOrder': ['m9'],
@@ -230,6 +237,12 @@ void main() {
     expect(ev['zoneTempEnabled'], isFalse);
     expect(ev['zoneTempAirconId'], 'ac2');
     expect(ev['motionEnabled'], isTrue);
+    // Its action for another aircon is kept; none is added for this one.
+    expect((fake.monitorBodies.single['actions'] as Map)['aircons'], {
+      'ac2': {
+        'info': {'state': 'off'},
+      },
+    });
     await close(tester);
   });
 
@@ -244,7 +257,7 @@ void main() {
       'name': 'Evening',
       'timerEnabled': false,
       'activeDays': 62,
-      'startTime': 420,
+      'startTime': 450,
       'airconStopTimeEnabled': true,
       'airconStopTime': 1320,
       'aircons': {
@@ -273,12 +286,14 @@ void main() {
     final b = fake.sceneBodies.last;
     expect((b['timerEnabled'], b['airconStopTimeEnabled']), (false, true));
     expect(b['airconStopTime'], 1320);
+    // The schedule is off, but its stored start time is kept.
+    expect(b['startTime'], 450);
 
     // Scheduled with the off time before the start: refused.
     await tester.tap(find.text('Night'));
     await tester.pumpAndSettle();
     await tapIn(tester, find.byKey(const ValueKey('timer')));
-    // Start 07:00, off 22:00: fine.
+    // Start 07:30, off 22:00: fine.
     await save(tester);
     expect(fake.sceneBodies, hasLength(2));
     (scenes['sa'] as Map)['startTime'] = 1380;

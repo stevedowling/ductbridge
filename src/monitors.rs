@@ -33,7 +33,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::bridge::{BusState, Plan};
-use crate::registers::ZoneState;
 use crate::state::sanitize_name;
 
 /// Most events kept.
@@ -274,16 +273,16 @@ fn window_day(m: &Value, l: crate::features::Local) -> Option<u32> {
 /// The zone-temperature condition: `Some(true)` when any open sensor zone
 /// is past the threshold, `Some(false)` when every one is back past it by
 /// [`REARM`], `None` in between (keeps the previous state).
-fn zone_temp(st: &BusState, ev: &Value) -> Option<bool> {
+fn zone_temp(v: &crate::api::View, ev: &Value) -> Option<bool> {
     let threshold = ev.get("zoneTempThresholdValue")?.as_f64()? as f32;
     let below = ev
         .get("zoneTempBelowThresholdSelected")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let (t, u) = st.unit?;
-    let temps: Vec<f32> = (1..=crate::registers::MAX_ZONES)
-        .filter_map(|n| st.registers.get(&(t, u, ZoneState::REG, n)))
-        .filter_map(|r| ZoneState::decode(r).ok())
+    // Only the zones the box reports now (a removed zone's last reading
+    // stays in the mirror).
+    let temps: Vec<f32> = (1..=v.zone_count())
+        .filter_map(|n| v.zone(n).map(|(z, _)| z))
         .filter(|z| z.open && z.sensor_type > 0)
         .filter_map(|z| z.measured_temp)
         .collect();
@@ -325,9 +324,9 @@ pub fn tick(st: &BusState, now: Instant) -> Plan {
     let Some(l) = st.local else {
         return Plan::default();
     };
-    if crate::api::view(st, now).is_err() {
+    let Ok(v) = crate::api::view(st, now) else {
         return Plan::default();
-    }
+    };
     let mut app = st.app.clone();
     let mut fire = None;
     for id in &st.app.monitors.monitors_order {
@@ -343,7 +342,7 @@ pub fn tick(st: &BusState, now: Instant) -> Plan {
             continue;
         };
         let was = st.app.monitor_active.get(id) == Some(&day);
-        let is = zone_temp(st, &ev).unwrap_or(was);
+        let is = zone_temp(&v, &ev).unwrap_or(was);
         if !is {
             app.monitor_active.remove(id);
         } else if !was {
@@ -403,6 +402,7 @@ mod tests {
     use super::*;
     use crate::features::Local;
     use crate::record::Record;
+    use crate::registers::ZoneState;
 
     fn ready() -> BusState {
         crate::api::tests::state()
@@ -720,6 +720,17 @@ mod tests {
         assert_eq!(tick(&s, later), Plan::default());
         // Back online: fires then.
         assert_eq!(tick(&s, Instant::now()).writes.len(), 1);
+    }
+
+    #[test]
+    fn zones_beyond_the_reported_count_are_ignored() {
+        // The box reports 2 zones; an old reading for zone 3 is still in
+        // the mirror.
+        let mut s = hot(780, 1, 20.0);
+        // Zone 3: open, RF sensor, 30.0 °C (above the 26 °C threshold).
+        let r = Record::parse("0703abcde0303b201301e0000").unwrap();
+        s.registers.insert((0x07, 0xabcde, ZoneState::REG, 3), r);
+        assert_eq!(tick(&s, Instant::now()), Plan::default());
     }
 
     #[test]

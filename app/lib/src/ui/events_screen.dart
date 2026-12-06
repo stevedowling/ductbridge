@@ -131,11 +131,16 @@ class _EventEditorState extends State<EventEditor> {
   late final String _id = m?.id ?? c.newId('m');
   late double _threshold = m?.threshold ?? 26;
   late bool _act = m?.airconAction ?? true;
+
+  /// A new event starts with "turn on"; an existing one keeps what it has
+  /// (possibly nothing for this aircon, e.g. one set up for another).
   late Map<String, Object?> _ac1 = copyJson(
     _map(_map(_map(m?.raw['actions'])?['aircons'])?['ac1']) ??
-        const {
-          'info': {'state': 'on'},
-        },
+        (m == null
+            ? const {
+                'info': {'state': 'on'},
+              }
+            : const {}),
   );
   bool _saving = false;
 
@@ -153,7 +158,9 @@ class _EventEditorState extends State<EventEditor> {
     if (name.length > 32) return 'Names are at most 32 characters';
     if (_days == 0) return 'Pick at least one day';
     if (!_allDay && _start == _end) return 'Start and end must differ';
-    if (_act && _ac1.isEmpty) return 'Choose what to change, or turn it off';
+    if (m == null && _act && _ac1.isEmpty) {
+      return 'Choose what to change, or turn it off';
+    }
     return null;
   }
 
@@ -169,7 +176,11 @@ class _EventEditorState extends State<EventEditor> {
       });
     final actions = copyJson(_map(raw['actions']) ?? const {});
     final aircons = copyJson(_map(actions['aircons']) ?? const {});
-    aircons['ac1'] = _ac1;
+    if (_ac1.isEmpty) {
+      aircons.remove('ac1');
+    } else {
+      aircons['ac1'] = _ac1;
+    }
     actions
       ..['airconsEnabled'] = _act
       ..['aircons'] = aircons;

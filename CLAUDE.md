@@ -143,7 +143,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 218 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 219 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -367,7 +367,8 @@ control must not depend on the internet).
   midnight belongs to the day it started), `events`, `actions`. Only
   `events.zoneTempEnabled` fires (`zoneTempThresholdValue`,
   `zoneTempBelowThresholdSelected`, `zoneTempAirconId` "ac1" or none): any
-  open sensor zone past the threshold, inside the days/window, edge-
+  open sensor zone (within the reported zone count) past the threshold,
+  inside the days/window, edge-
   triggered (`AppState::monitor_active`: id → local day its window started,
   so a restart in the same window does not refire but a later window does,
   even if the gap was missed; re-armed once every such zone is back by
@@ -594,7 +595,9 @@ the tablet API (`getSystemData`, `setAircon`, `runScene`, `setScene`, and
 bar) add, edit and delete them (`ui/scenes_screen.dart`,
 `ui/events_screen.dart`, shared `ui/schedule_widgets.dart`); editors only
 send the fields they edit and keep unknown ones (an existing event keeps
-its `zoneTempEnabled` and `zoneTempAirconId`); a new item's id is chosen
+its `zoneTempEnabled`, `zoneTempAirconId`, and gets no `ac1` action it did
+not have; a scene keeps its stored start/off times while their switches
+are off); a new item's id is chosen
 once per editor, so a retried save never duplicates; a scene's off time is
 independent of its schedule and must be after a scheduled start; built-in
 scenes keep their name and send only `aircons` (cleared = `{}`). Home (`LocalEndpoint`): direct HTTP, refuses
