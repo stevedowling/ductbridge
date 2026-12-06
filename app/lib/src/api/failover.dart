@@ -80,17 +80,42 @@ class FailoverClient implements AirconApi {
   Future<void> setScene(Map<String, Object?> scene) =>
       _resendable((c) => c.setScene(scene));
 
+  @override
+  Future<void> setMySystem(String name) =>
+      _resendable((c) => c.setMySystem(name));
+
+  // ductbridge's own paths: reads, absolute settings and logins are all
+  // safe to repeat.
+  @override
+  Future<Object?> ductbridgeGet(
+    String path, {
+    Map<String, String> query = const {},
+    Object? jsonParam,
+    String? cookie,
+  }) => _resendable(
+    (c) => c.ductbridgeGet(
+      path,
+      query: query,
+      jsonParam: jsonParam,
+      cookie: cookie,
+    ),
+  );
+
+  @override
+  Future<String> ductbridgeLogin(String user, String password) =>
+      _resendable((c) => c.ductbridgeLogin(user, password));
+
   /// Sends the way the last poll went; from home, resent remotely when home
   /// cannot be reached (only for requests that are safe to repeat).
-  Future<void> _resendable(Future<void> Function(AirconApi) send) async {
+  Future<T> _resendable<T>(Future<T> Function(AirconApi) send) async {
     if (_via == Via.remote) return send(remote);
     try {
-      await send(home);
+      return await send(home);
     } on ApiException catch (e) {
       if (!_noRoute(e)) rethrow;
       _via = Via.remote;
       _homeTried = _now();
-      await send(remote);
+      return send(remote);
     }
   }
 

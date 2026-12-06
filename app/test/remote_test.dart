@@ -69,6 +69,30 @@ class _Script implements AirconApi {
   }
 
   @override
+  Future<void> setMySystem(String name) async {
+    if (fail != null) throw fail!;
+    sets.add({'system': name});
+  }
+
+  @override
+  Future<Object?> ductbridgeGet(
+    String path, {
+    Map<String, String> query = const {},
+    Object? jsonParam,
+    String? cookie,
+  }) async {
+    if (fail != null) throw fail!;
+    sets.add({'get': path});
+    return {'path': path};
+  }
+
+  @override
+  Future<String> ductbridgeLogin(String user, String password) async {
+    if (fail != null) throw fail!;
+    return 'ductbridge_session=x';
+  }
+
+  @override
   Via? get via => null;
 
   @override

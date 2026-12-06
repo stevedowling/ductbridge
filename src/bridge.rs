@@ -124,6 +124,8 @@ pub struct BusState {
     pub local: Option<crate::features::Local>,
     /// Wireless sensor pairing in progress (web app, register boxes).
     pub pairing: crate::pairing::Pairing,
+    /// Zone sensor diagnostics (in memory, since start).
+    pub diagnostics: crate::diagnostics::Diagnostics,
     pub stats: Stats,
 }
 
@@ -176,6 +178,8 @@ fn reflects(write: &Record, read: &Record) -> bool {
         SystemStatus::REG => write.payload[..6] == read.payload[..6],
         // Filter reset: the filter flag.
         ZoneInfo::REG => write.payload[6] == read.payload[6],
+        // Damper limits: min and max.
+        ZoneConfig::REG => write.payload[1..3] == read.payload[1..3],
         ZoneState::REG => {
             write.payload[1] == read.payload[1] && write.payload[3] == read.payload[3]
         }
@@ -222,6 +226,7 @@ impl BusState {
             auto_fan_unsupported: false,
             local: None,
             pairing: crate::pairing::Pairing::default(),
+            diagnostics: crate::diagnostics::Diagnostics::default(),
             stats: Stats::default(),
         }
     }
@@ -259,6 +264,10 @@ impl BusState {
             }
         }
         let key = key_of(&r);
+        if self.unit == Some((r.unit_type, r.uid)) {
+            self.diagnostics
+                .observe(&r, now, self.app.diagnostics.missing_after());
+        }
         // A confirmed filter reset: log what the box reports next (the
         // reset is untested on hardware), then stop waiting either way.
         if r.register == ZoneInfo::REG && self.pending.get(&key).is_some_and(|p| p.confirmed) {
@@ -270,6 +279,28 @@ impl BusState {
                 );
             }
             self.pending.remove(&key);
+        }
+        // Confirmed damper limits: the same (untested on hardware).
+        if r.register == ZoneConfig::REG {
+            if let Some(p) = self.pending.get(&key).filter(|p| p.confirmed) {
+                let (zone, want) = (r.payload[0], &p.record.payload[1..3]);
+                if want == &r.payload[1..3] {
+                    log_info!(
+                        "damper limits: zone {zone} now reports min {} max {}",
+                        r.payload[1],
+                        r.payload[2]
+                    );
+                } else {
+                    log_warn!(
+                        "damper limits: zone {zone} still reports min {} max {} after asking for min {} max {} (unverified command)",
+                        r.payload[1],
+                        r.payload[2],
+                        want[0],
+                        want[1]
+                    );
+                }
+                self.pending.remove(&key);
+            }
         }
         // A report before our write was confirmed may be stale (or the
         // write may still be queued), so only a confirmed write is cleared.
@@ -442,6 +473,19 @@ impl Handle {
             lock(&self.state).pairing = n;
         }
         Ok(())
+    }
+
+    /// Change a zone's damper limits (see [`crate::dampers`]).
+    pub fn set_dampers(&self, zone: u8, min: u8, max: u8, now: Instant) -> Result<(), String> {
+        self.submit(now, |st| crate::dampers::plan(st, zone, min, max))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Zone sensor diagnostics for `GET /ductbridge/diagnostics`.
+    pub fn diagnostics(&self, now: Instant) -> serde_json::Value {
+        let st = lock(&self.state);
+        st.diagnostics
+            .to_json(now, st.app.diagnostics.missing_after())
     }
 
     /// Stop any pairing in progress.

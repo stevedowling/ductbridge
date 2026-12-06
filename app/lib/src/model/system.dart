@@ -57,6 +57,7 @@ class SystemData {
     this.scenes,
     this.editableScenes,
     this.monitors,
+    this.myAppRev,
   );
 
   /// The whole reply, kept so pending changes can be overlaid on it.
@@ -73,6 +74,10 @@ class SystemData {
 
   /// Events (`myMonitors`), in `monitorsOrder` order.
   final List<Monitor> monitors;
+
+  /// `system.myAppRev`: the tablet app revision ductbridge reports to
+  /// apps (not ductbridge's own version).
+  final String? myAppRev;
 
   Monitor? monitor(String id) {
     for (final m in monitors) {
@@ -97,6 +102,7 @@ class SystemData {
       _scenes(_map(json['myScenes'])),
       _scenes(_map(json['myScenes']), editable: true),
       _monitors(_map(json['myMonitors'])),
+      _str(system['myAppRev']),
     );
   }
 
@@ -163,6 +169,13 @@ class AirconInfo {
     required this.quietNight,
     required this.quietNightRunning,
     required this.smartFanEnabled,
+    required this.uid,
+    required this.cbFirmware,
+    required this.unitType,
+    required this.activation,
+    required this.rfSysId,
+    required this.zoneCount,
+    required this.constantZones,
   });
 
   final String name;
@@ -204,6 +217,28 @@ class AirconInfo {
   /// can be selected. Null when not reported.
   final bool? smartFanEnabled;
 
+  /// The unit id (5 hex digits), as ductbridge reports it.
+  final String uid;
+
+  /// Control box firmware "major.minor", or null when not reported.
+  final String? cbFirmware;
+
+  /// `unitType`; null until the box reports it.
+  final int? unitType;
+
+  /// `activationCodeStatus`: "noCode" normally; null when not reported.
+  final String? activation;
+
+  /// The wireless System ID (`rfSysID`).
+  final int? rfSysId;
+
+  /// `noOfZones`.
+  final int? zoneCount;
+
+  /// The constant zones' numbers (`constant1`–`constant3`, the first
+  /// `noOfConstants`), which keep air flowing through the unit.
+  final List<int> constantZones;
+
   /// The mode that decides colour and wording: the real mode under MyAuto.
   Mode? get effectiveMode =>
       mode == Mode.myAuto ? (myAutoCurrentMode ?? Mode.auto) : mode;
@@ -230,6 +265,23 @@ class AirconInfo {
       quietNight: _bool(j['quietNightModeEnabled']),
       quietNightRunning: j['quietNightModeIsRunning'] == true,
       smartFanEnabled: _bool(j['aaAutoFanModeEnabled']),
+      uid: _str(j['uid']) ?? '',
+      cbFirmware: switch ((_int(j['cbFWRevMajor']), _int(j['cbFWRevMinor']))) {
+        (final int a, final int b) => '$a.$b',
+        _ => null,
+      },
+      unitType: _int(j['unitType']),
+      activation: _str(j['activationCodeStatus']),
+      rfSysId: _int(j['rfSysID']),
+      zoneCount: _int(j['noOfZones']),
+      constantZones: [
+        for (final k in [
+          'constant1',
+          'constant2',
+          'constant3',
+        ].take((_int(j['noOfConstants']) ?? 0).clamp(0, 3)))
+          if ((_int(j[k]) ?? 0) > 0) _int(j[k])!,
+      ],
     );
   }
 }
@@ -245,6 +297,9 @@ class Zone {
     required this.measuredTemp,
     required this.hasSensor,
     required this.error,
+    required this.rssi,
+    required this.minDamper,
+    required this.maxDamper,
   });
 
   /// "z01".."z10", as `setAircon` wants it.
@@ -261,8 +316,19 @@ class Zone {
   /// Zones with a sensor are controlled by temperature, others by percent.
   final bool hasSensor;
 
-  /// Non-zero when the zone reports a fault (e.g. sensor battery).
+  /// Non-zero when the zone reports a fault: bit 0 sensor clash, bit 1
+  /// low battery (a silent sensor shows as low battery too).
   final int error;
+
+  /// Wireless sensor signal strength (0 when none).
+  final int rssi;
+
+  /// Damper limits, % (installer settings).
+  final int minDamper;
+  final int maxDamper;
+
+  bool get sensorClash => error & 1 != 0;
+  bool get lowBattery => error & 2 != 0;
 
   static final _key = RegExp(r'^z(0[1-9]|10)$');
 
@@ -279,6 +345,9 @@ class Zone {
       measuredTemp: _num(j['measuredTemp']) ?? 0,
       hasSensor: (_int(j['type']) ?? 0) > 0,
       error: _int(j['error']) ?? 0,
+      rssi: _int(j['rssi']) ?? 0,
+      minDamper: (_int(j['minDamper']) ?? 0).clamp(0, 100),
+      maxDamper: (_int(j['maxDamper']) ?? 100).clamp(0, 100),
     );
   }
 }

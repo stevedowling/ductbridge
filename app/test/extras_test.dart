@@ -1,0 +1,250 @@
+import 'package:ductbridge_app/src/state/store.dart';
+import 'package:ductbridge_app/src/ui/sensors_screen.dart' show formatAge;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'app_test.dart' show close, launch;
+import 'fake_ductbridge.dart';
+
+MemorySettingsStore _store({Login? login}) =>
+    MemorySettingsStore(const ConnectionSettings(home: testEndpoint))
+      ..login = login;
+
+const _login = Login('me', 'correct horse');
+
+Future<void> _openSettings(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Settings'));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openTile(WidgetTester tester, String title) async {
+  final tile = find.text(title);
+  await tester.scrollUntilVisible(
+    tile,
+    200,
+    scrollable: find.byType(Scrollable).last,
+  );
+  await tester.tap(tile);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('logging in from Settings saves the login', (tester) async {
+    final store = _store();
+    await launch(tester, store: store);
+    await _openSettings(tester);
+    expect(find.text('Needed for the settings below'), findsOneWidget);
+    await _openTile(tester, 'ductbridge login');
+    await tester.enterText(find.byType(TextField).at(0), 'me');
+    await tester.enterText(find.byType(TextField).at(1), 'wrong');
+    await tester.tap(find.widgetWithText(FilledButton, 'Log in'));
+    await tester.pumpAndSettle();
+    expect(find.text('wrong username or password'), findsOneWidget);
+    expect(store.login, isNull);
+    await tester.enterText(find.byType(TextField).at(1), 'correct horse');
+    await tester.tap(find.widgetWithText(FilledButton, 'Log in'));
+    await tester.pumpAndSettle();
+    expect(store.login, _login);
+    expect(find.text('Logged in as me'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('zone balancing needs the login, then sends the limits', (
+    tester,
+  ) async {
+    final fake = await launch(tester, store: _store());
+    await _openSettings(tester);
+    await _openTile(tester, 'Zone balancing');
+    expect(find.text('Log in to ductbridge to change this'), findsOneWidget);
+    expect(find.byType(RangeSlider), findsNothing);
+    expect(fake.damperRequests, isEmpty);
+    await close(tester);
+  });
+
+  testWidgets('zone balancing: drag, constant zone, box reports', (
+    tester,
+  ) async {
+    final fake = await launch(tester, store: _store(login: _login));
+    fake.applyWrites = false;
+    await _openSettings(tester);
+    await _openTile(tester, 'Zone balancing');
+    expect(find.textContaining('constant zone'), findsWidgets);
+    // Zone 3 (not constant): drag the max end left.
+    final slider = find.byKey(const ValueKey('dampers-3'));
+    final rs = find.descendant(of: slider, matching: find.byType(RangeSlider));
+    final box = tester.getRect(rs);
+    await tester.dragFrom(
+      Offset(box.right - 26, box.center.dy),
+      Offset(-box.width * 0.3, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(fake.damperRequests, hasLength(1));
+    final q = fake.damperRequests.single;
+    expect(q['zone'], '3');
+    expect(q['min'], '0');
+    expect(int.parse(q['max']!), lessThan(100));
+    expect(int.parse(q['max']!) % 5, 0);
+    // Not reported by the box yet: the reported value stays, with a note.
+    expect(find.textContaining('waiting for the control box'), findsOneWidget);
+    expect(
+      find.descendant(of: slider, matching: find.text('0–100 %')),
+      findsOneWidget,
+    );
+    // Zone 1 is constant: its max cannot be dragged down.
+    final c = find.descendant(
+      of: find.byKey(const ValueKey('dampers-1')),
+      matching: find.byType(RangeSlider),
+    );
+    final cb = tester.getRect(c);
+    await tester.dragFrom(
+      Offset(cb.right - 26, cb.center.dy),
+      Offset(-cb.width * 0.3, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(fake.damperRequests, hasLength(1), reason: 'unchanged: not sent');
+    await close(tester);
+  });
+
+  testWidgets('quiet night settings load, change and save', (tester) async {
+    final fake = await launch(tester, store: _store(login: _login));
+    await _openSettings(tester);
+    await _openTile(tester, 'Quiet night');
+    expect(find.text('22:00'), findsOneWidget);
+    await tester.tap(find.text('Low fan'));
+    await tester.pumpAndSettle();
+    // Zone 1 ignored at night.
+    final room = find.widgetWithText(SwitchListTile, 'Zone 1');
+    await tester.scrollUntilVisible(
+      room,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(room);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    final sent = fake.settingsBodies.single['mySleepSaver'] as Map;
+    expect(sent['nightMode'], 'lowFan');
+    expect(sent['rooms'], {
+      '1': {'ignore': true},
+    });
+    expect(find.text('Saved'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('quiet night: ductbridge\'s refusal is shown', (tester) async {
+    final fake = await launch(tester, store: _store(login: _login));
+    await _openSettings(tester);
+    await _openTile(tester, 'Quiet night');
+    fake.refuse = 'mySleepSaver out of range: start and end must differ';
+    await tester.tap(find.text('Fan only'));
+    await tester.tap(find.text('Low fan'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('start and end must differ'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('smart fan tuning: step and reset to defaults', (tester) async {
+    final fake = await launch(tester, store: _store(login: _login));
+    (fake.settings['myFan'] as Map)['band'] = 2.5;
+    await _openSettings(tester);
+    await _openTile(tester, 'Smart fan tuning');
+    expect(find.text('2.5 °'), findsOneWidget);
+    await tester.tap(find.byTooltip('More').first);
+    await tester.pumpAndSettle();
+    expect(find.text('2.6 °'), findsOneWidget);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect((fake.settingsBodies.last['myFan'] as Map)['band'], 2.6);
+    await tester.pump(const Duration(seconds: 5)); // the "Saved" snack bar
+    await tester.pumpAndSettle();
+    final reset = find.text('Reset to defaults');
+    await tester.ensureVisible(reset);
+    await tester.pumpAndSettle();
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    expect(fake.settingsBodies, hasLength(2));
+    expect((fake.settingsBodies.last['myFan'] as Map)['band'], 1.0);
+    expect(find.text('1.0 °'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('sensors: readable without login, history with it', (
+    tester,
+  ) async {
+    final f = FakeDuctbridge();
+    final zones = (f.system['aircons'] as Map)['ac1']['zones'] as Map;
+    (zones['z02'] as Map)['error'] = 2;
+    (zones['z01'] as Map)['rssi'] = 50;
+    await launch(tester, fake: f, store: _store());
+    await _openSettings(tester);
+    await _openTile(tester, 'Sensors');
+    expect(find.text('Zone 1'), findsOneWidget);
+    expect(find.text('50'), findsOneWidget);
+    expect(find.textContaining('low battery'), findsOneWidget);
+    expect(find.text('Log in to ductbridge to change this'), findsOneWidget);
+    await close(tester);
+
+    await launch(
+      tester,
+      fake: f,
+      store: _store(login: _login),
+    );
+    await _openSettings(tester);
+    await _openTile(tester, 'Sensors');
+    expect(find.text('Last changed 2 min ago'), findsOneWidget);
+    expect(find.text('Not changed for 8 h 20 min or more'), findsOneWidget);
+    expect(find.textContaining('sensor may be missing'), findsOneWidget);
+    expect(find.text('Zone 2: low battery · 10 min ago'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('status: box facts without login, ductbridge with it', (
+    tester,
+  ) async {
+    final f = FakeDuctbridge();
+    final info = (f.system['aircons'] as Map)['ac1']['info'] as Map;
+    info['activationCodeStatus'] = 'codeEnabled';
+    info['unitType'] = 25;
+    await launch(
+      tester,
+      fake: f,
+      store: _store(login: _login),
+    );
+    await _openSettings(tester);
+    await _openTile(tester, 'Status');
+    expect(find.text('2.3'), findsOneWidget);
+    expect(find.text('25'), findsOneWidget);
+    expect(find.text('Activation: code enabled'), findsOneWidget);
+    expect(find.text('0.12.0'), findsOneWidget);
+    final xml = find.text('Older control box (XML)');
+    await tester.scrollUntilVisible(
+      xml,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(xml, findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('rename the system', (tester) async {
+    final fake = await launch(tester, store: _store());
+    await _openSettings(tester);
+    await tester.tap(find.text('System name'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Beach house');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(fake.systemNames, ['Beach house']);
+    await close(tester);
+  });
+
+  test('formatAge', () {
+    expect(formatAge(42), '42 s');
+    expect(formatAge(300), '5 min');
+    expect(formatAge(3600 * 3 + 600), '3 h 10 min');
+    expect(formatAge(3600 * 52), '2 d 4 h');
+  });
+}

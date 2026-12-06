@@ -50,9 +50,11 @@ src/features.rs   timers, climate control, MyAuto, quiet night (pure: snapshot+t
 src/sim.rs        simulated control box (pure SimBox + SimLink) for --simulate
 src/probe.rs      read-only probe of a legacy XML box (--probe FILE; pure + scrub)
 src/pairing.rs    wireless sensor pairing via register 12 (web app, register boxes; pure)
+src/dampers.rs    damper limits (min/max per zone) via /ductbridge/setDampers (pure)
+src/diagnostics.rs zone sensor diagnostics: changes, flag history, "may be missing" (pure)
 src/scenes.rs     scenes (myScenes): add/edit/delete via /setScene, kept in the state file
 src/monitors.rs   events (myMonitors): /setMonitor, zone-temperature trigger → aircon settings
-src/settings.rs   ductbridge's own settings (MySleep$aver, MyFan) for the web app (pure)
+src/settings.rs   ductbridge's own settings (MySleep$aver, MyFan, diagnostics) (pure)
 src/web.rs        web app at /ductbridge/ (embedded src/web/index.html) and its login
 src/legacy.rs     legacy XML transport: XML replies → register records, register
                   writes → setSystemData/setZoneData commands, poll/command channel
@@ -143,7 +145,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 219 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 227 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -417,8 +419,9 @@ control must not depend on the internet).
   window's end or when disabled: restores mode/fan/setpoint/MyZone/fresh
   air and zones, leaves on/off as is (whether the original turns the unit
   off is unverified). Climate control and MyAuto pause while it runs.
-- ductbridge settings API (`src/settings.rs`, for the web app): `GET
-  /ductbridge/settings` → `{"mySleepSaver":{…},"myFan":{…}}`; `GET
+- ductbridge settings API (`src/settings.rs`, for the web and companion
+  apps): `GET /ductbridge/settings` →
+  `{"mySleepSaver":{…},"myFan":{…},"diagnostics":{"missingHours":6}}`; `GET
   /ductbridge/setSettings?json={…}` merges the fields sent (unknown ones
   refused, all-or-nothing, range-checked) and replies `ack` plus the
   settings. Applied with `Handle::update_app` (no bus writes, so also in
@@ -456,6 +459,31 @@ control must not depend on the internet).
   transition is in progress. Saved/transition payloads are range-checked
   on load (invalid ones discarded).
 
+- Damper limits (`src/dampers.rs`, unverified, logs "unverified"): `GET
+  /ductbridge/setDampers?zone=N&min=A&max=B`, behind the login; never on
+  the open API (`setAircon` still refuses `minDamper`/`maxDamper`). Zone
+  1–number of zones (register 01), 0 ≤ min ≤ max ≤ 100 in steps of 5, a
+  constant zone's max never below its current max. Register boxes:
+  register 04 with bytes 1–2 = min/max and every other byte echoed from
+  the box's latest 04 (`registers::damper_limits`; refused without a valid
+  04). Legacy: the same write becomes one command,
+  `setZoneData?zone=N&maxDamper=B&minDamper=A` (aa_interop `05-commands.md`),
+  the only damper command `is_forbidden` lets through (that exact shape).
+  Unchanged values: no write. No optimistic update: reply `ack` plus the
+  zone's limits as the box reports them; the pending write clears when 04
+  shows both values, and the next 04 after confirmation logs whether they
+  took. The simulator applies both forms.
+- Zone sensor diagnostics (`src/diagnostics.rs`, `BusState::diagnostics`,
+  in memory since start): per zone, when the measured temperature (03)
+  and RF strength (04 byte 6) last changed, sensor fitted (03), clash and
+  low battery (04 error bits 0, 1); the last 20 flag changes with every
+  zone's temperature and RF strength; clash/low-battery changes logged at
+  info. A sensor zone with neither changing for `diagnostics.missingHours`
+  (default 6, 0.5–72) while another sensor zone's change is flagged "may
+  be missing" (warned once). `GET /ductbridge/diagnostics` (login): times
+  as seconds ago. Observed on the real box: a silent sensor shows as low
+  battery after about 9 minutes; a clash when two transmitters use the
+  same System ID and zone.
 - Sensor pairing (experimental, aa_interop register 12, issue 13): web
   app only (the box tells only the tablet when a sensor asks to pair, so
   phone `setZoneSensor` stays unsupported). `GET /ductbridge/pairing`
@@ -499,7 +527,9 @@ client writes carried over). The session then goes Steady and:
   drops it at once; unanswered → resent up to 3 times, then dropped. A
   write is confirmed when all its commands are. Installer-only settings
   (zone counts, constant zones, activation, PIN, dealer phone, dampers,
-  clock, schedules, systemID) can never be sent (`is_forbidden`).
+  clock, schedules, systemID) can never be sent (`is_forbidden`), except
+  the damper limits command from `/ductbridge/setDampers` in its exact
+  shape.
 - In the spec: `airconOnOff`, `mode`, `zoneSetting`. Observed working on
   the real box (it applied each and reported the new value): `fanSpeed`,
   `centralDesiredTemp`, `unitControlTempsSetting`, zone `desiredTemp`,
@@ -579,6 +609,12 @@ Each logs a line containing "unverified" when it acts.
   tablet's `getSystemData` info block and a `ductbridge-monitor` capture of
   register 02 with ductbridge's `unitType`, `activationCodeStatus`,
   `dbFWRevMajor/Minor` (INSTALL.md "Newer control boxes").
+- Damper limits: legacy `setZoneData?zone=N&maxDamper=B&minDamper=A` is
+  accepted and the next `getZoneData` shows both values (log line "damper
+  limits: zone N now reports …"); once it works, record it under "Tested
+  on the legacy box". Register boxes: the register 04 write (needs a
+  register box).
+- Sensor diagnostics: the "may be missing" time (6 h) on a real system.
 - Sensor pairing (register boxes, `src/pairing.rs`, web app Sensors tab):
   the box's register 12 request arrives while waiting, the attach write
   is accepted, and the zone's 03 then reports the sensor.
@@ -589,9 +625,19 @@ Each logs a line containing "unverified" when it acts.
 
 ## Companion app (`app/`)
 
-Flutter (3.50, `package:material_ui`), Android, iOS and Linux. Uses only
-the tablet API (`getSystemData`, `setAircon`, `runScene`, `setScene`, and
-`setMonitor`, which needs ductbridge 0.11). Scenes and Events screens (app
+Flutter (3.50, `package:material_ui`), Android, iOS and Linux. Uses the
+tablet API (`getSystemData`, `setAircon`, `runScene`, `setScene`,
+`setMySystem`, and `setMonitor`, which needs ductbridge 0.11), plus
+ductbridge's own paths behind the web login (`state/admin.dart`,
+`DuctbridgeAdmin`): `POST /ductbridge/login` (JSON) → session cookie kept
+in memory, username/password in the keystore (`SettingsStore.loadLogin`),
+logged in again once on a 401; `/ductbridge/auth` off/setup handled. A
+ductbridge 401 is told apart from Cloudflare's by its JSON body
+(`LoginRequiredException`). Settings screens: login, system name, Status
+(getSystemData + `/ductbridge/status`), Sensors (getSystemData +
+`/ductbridge/diagnostics`), Quiet night and Smart fan tuning
+(`/ductbridge/settings`/`setSettings`), Zone balancing
+(`/ductbridge/setDampers`, needs ductbridge 0.12). Scenes and Events screens (app
 bar) add, edit and delete them (`ui/scenes_screen.dart`,
 `ui/events_screen.dart`, shared `ui/schedule_widgets.dart`); editors only
 send the fields they edit and keep unknown ones (an existing event keeps

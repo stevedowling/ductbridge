@@ -322,6 +322,26 @@ pub fn filter_reset(current: &Record) -> Result<Record, String> {
     })
 }
 
+/// Damper limits: register 04 written back with bytes 1–2 = `min`/`max`
+/// and every other byte echoed from `current` (the box's latest 04 for the
+/// zone; aa_interop `04-registers.md`). Same unit type and id as
+/// `current`. Untested on hardware. Range checks are the caller's
+/// ([`crate::dampers`]).
+pub fn damper_limits(current: &Record, min: u8, max: u8) -> Result<Record, String> {
+    ZoneConfig::decode(current)
+        .map_err(|e| format!("register 04 from the box is invalid: {e:?}"))?;
+    let mut payload = current.payload;
+    payload[1] = min;
+    payload[2] = max;
+    Ok(Record {
+        unit_type: current.unit_type,
+        dest: DEST_CB,
+        uid: current.uid,
+        register: ZoneConfig::REG,
+        payload,
+    })
+}
+
 /// Register 06 from the box: firmware announcement (JZ17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Firmware {
@@ -457,6 +477,28 @@ mod tests {
         // Not register 01, or a zone count the box cannot have: refused.
         assert!(filter_reset(&Record::parse("0703abcde0501010330000100").unwrap()).is_err());
         assert!(filter_reset(&Record::parse("0703abcde01200b0000000001").unwrap()).is_err());
+    }
+
+    #[test]
+    fn damper_limits_echo_the_zone_configuration() {
+        // Zone 2: min 5, max 100, motion 2, config 1, error 0, RSSI 0x50.
+        let cur = Record::parse("0703abcde0402056402010050").unwrap();
+        assert_eq!(
+            damper_limits(&cur, 10, 90).unwrap().to_string(),
+            "0701abcde04020a5a02010050"
+        );
+        let rf = Record::parse("0803abcde0402056402010050").unwrap();
+        assert!(damper_limits(&rf, 0, 100)
+            .unwrap()
+            .to_string()
+            .starts_with("0801abcde"));
+        // Not register 04, or a zone the box cannot have: refused.
+        assert!(
+            damper_limits(&Record::parse("0703abcde0120040203040001").unwrap(), 0, 100).is_err()
+        );
+        assert!(
+            damper_limits(&Record::parse("0703abcde040b056402010050").unwrap(), 0, 100).is_err()
+        );
     }
 
     #[test]

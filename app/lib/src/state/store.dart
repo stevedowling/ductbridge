@@ -91,6 +91,20 @@ class MemorySecretStore implements SecretStore {
   }
 }
 
+/// ductbridge's own login (the web app's), for its settings.
+class Login {
+  const Login(this.user, this.password);
+  final String user;
+  final String password;
+
+  @override
+  bool operator ==(Object other) =>
+      other is Login && other.user == user && other.password == password;
+
+  @override
+  int get hashCode => Object.hash(user, password);
+}
+
 /// Remembers [ConnectionSettings].
 ///
 /// The home address and the remote URL are plain preferences. The service
@@ -101,6 +115,13 @@ abstract interface class SettingsStore {
 
   /// Throws [SecretStoreException] if the token cannot be stored.
   Future<void> saveRemote(AccessEndpoint? e);
+
+  /// ductbridge's login, kept only in the keystore; null if none (or the
+  /// keystore cannot be read).
+  Future<Login?> loadLogin();
+
+  /// Throws [SecretStoreException] if the keystore refuses.
+  Future<void> saveLogin(Login? l);
 }
 
 class PrefsSettingsStore implements SettingsStore {
@@ -112,6 +133,7 @@ class PrefsSettingsStore implements SettingsStore {
   static const _homeKey = 'endpoint.v1';
   static const _remoteKey = 'remote.v1';
   static const _tokenKey = 'remote.token.v1';
+  static const _loginKey = 'ductbridge.login.v1';
 
   final SharedPreferencesAsync _prefs;
   final SecretStore _secrets;
@@ -185,6 +207,42 @@ class PrefsSettingsStore implements SettingsStore {
     await _prefs.setString(_remoteKey, jsonEncode({'url': '${e.origin}'}));
   }
 
+  @override
+  Future<Login?> loadLogin() async {
+    String? s;
+    try {
+      s = await _secrets.read(_loginKey);
+    } on Object {
+      return null;
+    }
+    final j = _decode(s ?? '');
+    if (j is! Map) return null;
+    final u = j['user'];
+    final p = j['password'];
+    return u is String && p is String ? Login(u, p) : null;
+  }
+
+  @override
+  Future<void> saveLogin(Login? l) async {
+    try {
+      if (l == null) {
+        await _secrets.delete(_loginKey);
+      } else {
+        await _secrets.write(
+          _loginKey,
+          jsonEncode({'user': l.user, 'password': l.password}),
+        );
+      }
+    } on Object {
+      throw SecretStoreException(
+        l == null
+            ? 'Could not delete the login from this device\'s keystore.'
+            : 'Could not store the login securely. On Linux this needs a '
+                  'keyring (GNOME Keyring or KWallet) running.',
+      );
+    }
+  }
+
   static Object? _decode(String s) {
     try {
       return jsonDecode(s);
@@ -199,6 +257,18 @@ class MemorySettingsStore implements SettingsStore {
 
   ConnectionSettings settings;
   bool secretsBroken = false;
+  Login? login;
+
+  @override
+  Future<Login?> loadLogin() async => login;
+
+  @override
+  Future<void> saveLogin(Login? l) async {
+    if (secretsBroken) {
+      throw const SecretStoreException('Could not store the login securely.');
+    }
+    login = l;
+  }
 
   @override
   Future<ConnectionSettings> load() async => settings;

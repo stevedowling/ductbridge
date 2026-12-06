@@ -1,0 +1,253 @@
+import 'dart:convert';
+
+import 'package:ductbridge_app/src/api/client.dart';
+import 'package:ductbridge_app/src/api/endpoint.dart';
+import 'package:ductbridge_app/src/api/failover.dart';
+import 'package:ductbridge_app/src/state/admin.dart';
+import 'package:ductbridge_app/src/state/store.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+
+import 'fake_ductbridge.dart';
+
+/// Answers everything with [code] and [body] (e.g. Cloudflare's refusal).
+class _Fixed extends http.BaseClient {
+  _Fixed(this.code, this.body);
+  final int code;
+  final String body;
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async =>
+      http.StreamedResponse(Stream.value(utf8.encode(body)), code);
+}
+
+final _remote = AccessEndpoint(
+  origin: Uri.parse('https://aircon.example.com'),
+  clientId: 'abc.access',
+  clientSecret: 'cfast_secret',
+);
+
+void main() {
+  group('client', () {
+    test('logs in by POSTing JSON and returns the session cookie', () async {
+      final fake = FakeDuctbridge();
+      final c = clientFor(fake);
+      final cookie = await c.ductbridgeLogin('me', 'correct horse');
+      expect(cookie, 'ductbridge_session=s1');
+      final r = fake.requests.last as http.Request;
+      expect(r.method, 'POST');
+      expect(r.url.path, '/ductbridge/login');
+      expect(jsonDecode(r.body), {'user': 'me', 'password': 'correct horse'});
+      await expectLater(
+        c.ductbridgeLogin('me', 'wrong'),
+        throwsA(
+          isA<LoginFailedException>().having(
+            (e) => e.message,
+            'message',
+            'wrong username or password',
+          ),
+        ),
+      );
+    });
+
+    test('sends the cookie; ductbridge 401 means "log in"', () async {
+      final fake = FakeDuctbridge();
+      final c = clientFor(fake);
+      await expectLater(
+        c.ductbridgeGet('/ductbridge/settings'),
+        throwsA(isA<LoginRequiredException>()),
+      );
+      final cookie = await c.ductbridgeLogin('me', 'correct horse');
+      final s = await c.ductbridgeGet('/ductbridge/settings', cookie: cookie);
+      expect((s as Map)['myFan'], isA<Map>());
+      expect(fake.requests.last.headers['Cookie'], 'ductbridge_session=s1');
+      // Query parameters and json parameters.
+      await c.ductbridgeGet(
+        '/ductbridge/setDampers',
+        query: {'zone': '2', 'min': '10', 'max': '90'},
+        cookie: cookie,
+      );
+      expect(fake.requests.last.url.query, 'zone=2&min=10&max=90');
+      await c.ductbridgeGet(
+        '/ductbridge/setSettings',
+        jsonParam: {
+          'myFan': {'band': 2},
+        },
+        cookie: cookie,
+      );
+      expect(
+        fake.requests.last.url.query,
+        'json=${Uri.encodeComponent('{"myFan":{"band":2}}')}',
+      );
+    });
+
+    test('through Cloudflare: its refusal is not a ductbridge login', () async {
+      final viaHtml = DuctbridgeClient(
+        _remote,
+        httpClient: _Fixed(403, '<html>'),
+      );
+      await expectLater(
+        viaHtml.ductbridgeGet('/ductbridge/settings'),
+        throwsA(isA<AccessDeniedException>()),
+      );
+      // ductbridge's own JSON 401 passed through the tunnel.
+      final viaJson = DuctbridgeClient(
+        _remote,
+        httpClient: _Fixed(401, '{"ack":false,"reason":"login required"}'),
+      );
+      await expectLater(
+        viaJson.ductbridgeGet('/ductbridge/settings'),
+        throwsA(isA<LoginRequiredException>()),
+      );
+    });
+
+    test('sessionCookie reads Set-Cookie', () {
+      expect(
+        sessionCookie(
+          'ductbridge_session=ab12; Path=/ductbridge; HttpOnly; Max-Age=9',
+        ),
+        'ductbridge_session=ab12',
+      );
+      expect(sessionCookie('other=1'), isNull);
+      expect(sessionCookie(null), isNull);
+    });
+
+    test('renames the system with /setMySystem', () async {
+      final fake = FakeDuctbridge();
+      await clientFor(fake).setMySystem('Beach house');
+      expect(fake.systemNames, ['Beach house']);
+      expect(fake.requests.last.url.path, '/setMySystem');
+    });
+
+    test('failover sends ductbridge requests home, then remote', () async {
+      final home = FakeDuctbridge()..offline = true;
+      final remote = FakeDuctbridge();
+      final f = FailoverClient(
+        home: clientFor(home),
+        remote: DuctbridgeClient(_remote, httpClient: remote),
+      );
+      final cookie = await f.ductbridgeLogin('me', 'correct horse');
+      expect(remote.logins, 1);
+      expect(f.via, Via.remote);
+      await f.ductbridgeGet('/ductbridge/status', cookie: cookie);
+      expect(remote.requests.last.url.path, '/ductbridge/status');
+    });
+  });
+
+  group('DuctbridgeAdmin', () {
+    test('logs in again with the saved login and retries', () async {
+      final fake = FakeDuctbridge();
+      final store = MemorySettingsStore()
+        ..login = const Login('me', 'correct horse');
+      final a = DuctbridgeAdmin(clientFor(fake), store);
+      final s = await a.settings();
+      expect(s['diagnostics'], {'missingHours': 6.0});
+      expect(a.auth, AdminAuth.ok);
+      expect(fake.logins, 1);
+      // ductbridge restarted: sessions gone. One re-login, then retried.
+      fake.sessions.clear();
+      await a.status();
+      expect(fake.logins, 2);
+    });
+
+    test('without a saved login: "log in to change this"', () async {
+      final fake = FakeDuctbridge();
+      final a = DuctbridgeAdmin(clientFor(fake), MemorySettingsStore());
+      await a.check();
+      expect(a.auth, AdminAuth.loggedOut);
+      await expectLater(
+        a.setDampers(1, 0, 100),
+        throwsA(
+          isA<LoginRequiredException>().having(
+            (e) => e.message,
+            'message',
+            needLoginText,
+          ),
+        ),
+      );
+      expect(fake.damperRequests, isEmpty);
+      // Logging in saves the login (keystore) and unlocks.
+      expect(await a.logIn('me', 'nope'), 'wrong username or password');
+      expect(a.store is MemorySettingsStore, isTrue);
+      expect((a.store as MemorySettingsStore).login, isNull);
+      expect(await a.logIn('me', 'correct horse'), isNull);
+      expect(
+        (a.store as MemorySettingsStore).login,
+        const Login('me', 'correct horse'),
+      );
+      await a.setDampers(1, 10, 90);
+      expect(fake.damperRequests.last, {'zone': '1', 'min': '10', 'max': '90'});
+      expect(await a.logOut(), isNull);
+      expect((a.store as MemorySettingsStore).login, isNull);
+    });
+
+    test('a refused saved login is reported', () async {
+      final fake = FakeDuctbridge();
+      final store = MemorySettingsStore()..login = const Login('me', 'old');
+      final a = DuctbridgeAdmin(clientFor(fake), store);
+      await expectLater(a.settings(), throwsA(isA<LoginRequiredException>()));
+      expect(a.auth, AdminAuth.loggedOut);
+      expect(a.message, contains('refused the saved login'));
+      expect(fake.logins, 1, reason: 'not retried in a loop');
+    });
+
+    test('login switched off: no cookie needed', () async {
+      final fake = FakeDuctbridge()..auth = 'off';
+      final a = DuctbridgeAdmin(clientFor(fake), MemorySettingsStore());
+      await a.check();
+      expect(a.auth, AdminAuth.off);
+      expect(a.ready, isTrue);
+      await a.diagnostics();
+      expect(fake.logins, 0);
+    });
+
+    test('no login set up yet: points to the web app', () async {
+      final fake = FakeDuctbridge()..auth = 'setup';
+      final a = DuctbridgeAdmin(clientFor(fake), MemorySettingsStore());
+      await a.check();
+      expect(a.auth, AdminAuth.setup);
+      expect(a.message, contains('web app'));
+    });
+
+    test('setSettings shows ductbridge\'s reason on refusal', () async {
+      final fake = FakeDuctbridge()
+        ..auth = 'off'
+        ..refuse = 'myFan out of range: band 0.1–10 °C';
+      final a = DuctbridgeAdmin(clientFor(fake), MemorySettingsStore());
+      await a.check();
+      await expectLater(
+        a.setSettings({
+          'myFan': {'band': 20},
+        }),
+        throwsA(
+          isA<RefusedException>().having(
+            (e) => e.message,
+            'message',
+            contains('band'),
+          ),
+        ),
+      );
+    });
+
+    test('the login is kept in the keystore only', () async {
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+      final secrets = MemorySecretStore();
+      final store = PrefsSettingsStore(secrets: secrets);
+      await store.saveLogin(const Login('me', 'pw'));
+      expect(jsonDecode(secrets.values['ductbridge.login.v1']!), {
+        'user': 'me',
+        'password': 'pw',
+      });
+      expect(await store.loadLogin(), const Login('me', 'pw'));
+      await store.saveLogin(null);
+      expect(await store.loadLogin(), isNull);
+      secrets.broken = true;
+      await expectLater(
+        store.saveLogin(const Login('me', 'pw')),
+        throwsA(isA<SecretStoreException>()),
+      );
+    });
+  });
+}

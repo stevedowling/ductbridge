@@ -15,6 +15,8 @@ pub mod api;
 pub mod bridge;
 pub mod config;
 pub mod crc;
+pub mod dampers;
+pub mod diagnostics;
 pub mod features;
 pub mod frame;
 pub mod http;

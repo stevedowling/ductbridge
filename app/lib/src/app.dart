@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'api/client.dart';
 import 'api/endpoint.dart';
 import 'api/failover.dart';
+import 'state/admin.dart';
 import 'state/controller.dart';
 import 'state/store.dart';
 import 'ui/connect_screen.dart';
@@ -54,6 +55,7 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
   bool _loaded = false;
   ConnectionSettings _settings = const ConnectionSettings();
   AirconController? _controller;
+  DuctbridgeAdmin? _admin;
 
   @override
   void initState() {
@@ -79,15 +81,17 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
   @override
   void dispose() {
     _controller?.dispose();
+    _admin?.dispose();
     super.dispose();
   }
 
   void _use(ConnectionSettings s) {
     _controller?.dispose();
+    _admin?.dispose();
     _settings = s;
-    _controller = s.isEmpty
-        ? null
-        : AirconController(apiFor(s, widget.clientFactory));
+    final api = s.isEmpty ? null : apiFor(s, widget.clientFactory);
+    _controller = api == null ? null : AirconController(api);
+    _admin = api == null ? null : DuctbridgeAdmin(api, widget.store);
   }
 
   void _apply(ConnectionSettings s) {
@@ -124,6 +128,7 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
   Future<String?> _forget() async {
     try {
       await widget.store.saveRemote(null);
+      await widget.store.saveLogin(null);
     } on SecretStoreException catch (x) {
       return x.message;
     }
@@ -159,11 +164,13 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
 
   void _openSettings() {
     final c = _controller;
-    if (c == null) return;
+    final a = _admin;
+    if (c == null || a == null) return;
     _push(
       (_) => SettingsScreen(
         settings: _settings,
         controller: c,
+        admin: a,
         onForget: _forget,
         onEditHome: _openHome,
         onEditRemote: _openRemote,

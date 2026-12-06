@@ -27,6 +27,80 @@ class FakeDuctbridge extends http.BaseClient {
   String? refuse;
   bool offline = false;
 
+  /// ductbridge's own login (`web_auth`): "ok" (on, set up), "setup" (on,
+  /// none set up yet) or "off".
+  String auth = 'ok';
+  String user = 'me';
+  String password = 'correct horse';
+  final sessions = <String>{};
+  int logins = 0;
+  final systemNames = <String>[];
+  final damperRequests = <Map<String, String>>[];
+
+  /// `/ductbridge/settings` as ductbridge reports them.
+  Map<String, Object?> settings = {
+    'mySleepSaver': <String, Object?>{
+      'start': '22:00',
+      'end': '06:00',
+      'nightMode': 'vent',
+      'coolEnough': 0.5,
+      'tooWarm': 1.5,
+      'minSwitchMinutes': 20,
+      'rooms': <String, Object?>{},
+    },
+    'myFan': <String, Object?>{
+      'band': 1.0,
+      'minOpen': 30.0,
+      'lowMax': 50.0,
+      'mediumMax': 75.0,
+      'hysteresis': 5.0,
+      'worstHigh': 1.5,
+      'worstMedium': 0.5,
+    },
+    'diagnostics': <String, Object?>{'missingHours': 6.0},
+  };
+  final settingsBodies = <Map<String, Object?>>[];
+
+  Map<String, Object?> diagnostics = {
+    'missingAfterHours': 6.0,
+    'zones': {
+      '1': {
+        'sensor': true,
+        'measuredTemp': 25.4,
+        'rssi': 50,
+        'sensorClash': false,
+        'lowBattery': false,
+        'tempChangedSecondsAgo': 120,
+        'rssiChangedSecondsAgo': null,
+        'watchedSeconds': 3600,
+        'mayBeMissing': false,
+      },
+      '2': {
+        'sensor': true,
+        'measuredTemp': 27.1,
+        'rssi': 40,
+        'sensorClash': false,
+        'lowBattery': true,
+        'tempChangedSecondsAgo': null,
+        'rssiChangedSecondsAgo': null,
+        'watchedSeconds': 30000,
+        'mayBeMissing': true,
+      },
+    },
+    'events': [
+      {
+        'secondsAgo': 600,
+        'zone': 2,
+        'event': 'lowBattery',
+        'on': true,
+        'zones': {
+          '1': {'measuredTemp': 25.4, 'rssi': 50},
+          '2': {'measuredTemp': 27.1, 'rssi': 0},
+        },
+      },
+    ],
+  };
+
   /// When set, every request waits for it before answering.
   Future<void>? gate;
 
@@ -43,6 +117,21 @@ class FakeDuctbridge extends http.BaseClient {
     }
     Object? reply;
     var code = 200;
+    if (path.startsWith('/ductbridge/')) {
+      (code, reply) = _ductbridge(request, path, body);
+      final bytes = utf8.encode(jsonEncode(reply));
+      return http.StreamedResponse(
+        Stream.value(bytes),
+        code,
+        request: request,
+        headers: {
+          if (code == 200 && path == '/ductbridge/login')
+            'set-cookie':
+                'ductbridge_session=${sessions.last}; Path=/ductbridge; '
+                'HttpOnly; SameSite=Strict; Max-Age=2592000',
+        },
+      );
+    }
     switch (path) {
       case '/getSystemData':
         code = status;
@@ -70,6 +159,10 @@ class FakeDuctbridge extends http.BaseClient {
         sceneBodies.add(body as Map<String, Object?>);
         if (refuse == null) _save(body, 'myScenes', 'scenes', 'scenesOrder');
         reply = {'ack': refuse == null, 'reason': ?refuse};
+      case '/setMySystem':
+        systemNames.add((body as Map)['name'] as String);
+        (system['system'] as Map)['name'] = body['name'];
+        reply = {'ack': true, 'request': 'setMySystem'};
       case '/runScene':
         scenesRun.add(body);
         reply = {'ack': true, 'request': 'runScene'};
@@ -79,6 +172,87 @@ class FakeDuctbridge extends http.BaseClient {
     }
     final bytes = utf8.encode(jsonEncode(reply));
     return http.StreamedResponse(Stream.value(bytes), code, request: request);
+  }
+
+  bool _authorised(http.BaseRequest r) {
+    if (auth == 'off') return true;
+    final c = r.headers['Cookie'] ?? '';
+    return sessions.any((s) => c == 'ductbridge_session=$s');
+  }
+
+  (int, Object?) _ductbridge(http.BaseRequest r, String path, Object? body) {
+    if (path == '/ductbridge/auth') {
+      if (auth != 'ok') return (200, {'auth': auth});
+      return (200, {'auth': _authorised(r) ? 'ok' : 'login'});
+    }
+    if (path == '/ductbridge/login') {
+      logins++;
+      if (auth == 'setup') {
+        return (409, {'ack': false, 'reason': 'no login set up yet'});
+      }
+      final b = jsonDecode(utf8.decode((r as http.Request).bodyBytes)) as Map;
+      if (r.headers['Content-Type'] != 'application/json') {
+        return (415, {'ack': false, 'reason': 'send JSON'});
+      }
+      if (b['user'] != user || b['password'] != password) {
+        return (401, {'ack': false, 'reason': 'wrong username or password'});
+      }
+      sessions.add('s${sessions.length + 1}');
+      return (200, {'ack': true});
+    }
+    if (!_authorised(r)) {
+      return (401, {'ack': false, 'reason': 'login required'});
+    }
+    final q = r.url.queryParameters;
+    switch (path) {
+      case '/ductbridge/settings':
+        return (200, settings);
+      case '/ductbridge/setSettings':
+        final b = body as Map<String, Object?>;
+        settingsBodies.add(b);
+        if (refuse != null) {
+          return (200, {'ack': false, 'reason': refuse, 'settings': settings});
+        }
+        b.forEach((k, v) {
+          final cur = settings[k] as Map<String, Object?>;
+          (v as Map<String, Object?>).forEach((f, x) => cur[f] = x);
+        });
+        return (200, {'ack': true, 'settings': settings});
+      case '/ductbridge/setDampers':
+        damperRequests.add(q);
+        final key = 'z${q['zone']!.padLeft(2, '0')}';
+        final zones = (system['aircons'] as Map)['ac1']['zones'] as Map;
+        final z = zones[key] as Map<String, Object?>?;
+        if (refuse != null || z == null) {
+          return (200, {'ack': false, 'reason': refuse ?? 'zone must be 1-4'});
+        }
+        if (applyWrites) {
+          z['minDamper'] = int.parse(q['min']!);
+          z['maxDamper'] = int.parse(q['max']!);
+        }
+        return (
+          200,
+          {
+            'ack': true,
+            'zone': {'zone': int.parse(q['zone']!)},
+          },
+        );
+      case '/ductbridge/diagnostics':
+        return (200, diagnostics);
+      case '/ductbridge/status':
+        return (
+          200,
+          {
+            'version': '0.12.0',
+            'mode': 'Active',
+            'phase': 'Steady',
+            'transport': 'legacy-xml',
+            'unit': '07:abcde',
+            'pings': 42,
+          },
+        );
+    }
+    return (404, {'error': 'not found'});
   }
 
   /// Adds, updates (top-level merge) or deletes (`name: ""`) by id, as
