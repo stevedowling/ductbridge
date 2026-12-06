@@ -456,10 +456,11 @@ mod tests {
             "Ping",
             "CAN2 in use",
             "Ping",
-            "getCAN 1 0703abcde0602030300000000",
+            "Ping",
+            "getCAN 1 0703abcde0602030300000000 0703abcde0120010000000000 0703abcde0501010330000100 0703abcde0301e40030000000 0703abcde0401006400000000",
             "Ping",
             "Ping",
-            "getCAN 1 0703abcde0120010000000000 0703abcde0501010330000100 0703abcde0301e40030000000 0703abcde0401006400000000",
+            "getCAN 1 ",
             "Ping",
         ] {
             b.on_bytes(&encode(f), t);

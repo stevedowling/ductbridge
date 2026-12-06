@@ -10,23 +10,26 @@
 //! - a `setCAN` with records stays in flight until a `getCAN 1` arrives, and
 //!   is resent on later pings, up to [`MAX_RETRIES`];
 //! - at most [`MAX_RECORDS`] records per `setCAN`;
-//! - every firmware announcement (register 06) is answered with register 07.
+//! - every firmware announcement (register 06) is answered with register 07;
+//! - the dump is requested in two steps (spec §3.3): the 07 global flush, then
+//!   [`dump_request`] on the next free slot without waiting for a reply.
 
 use std::collections::{HashMap, VecDeque};
 
 use crate::frame::Frame;
 use crate::record::{parse_list, Record, UNIT_AIRCON};
-use crate::registers::{firmware_ack, flush};
+use crate::registers::{dump_request, firmware_ack, flush};
 
 /// The original tablet never puts more than 25 records in one `setCAN`.
 pub const MAX_RECORDS: usize = 25;
 /// Resends of an unacknowledged `setCAN` before giving up on it.
 pub const MAX_RETRIES: u8 = 3;
-/// Pings to wait for a unit announcement after the global flush.
-const UNIT_WAIT_PINGS: u32 = 10;
 /// Pings after the global flush before giving up on the dump altogether
-/// (e.g. the unit-scoped flush was never confirmed) and going Steady.
+/// (e.g. the dump request was never confirmed) and going Steady.
 const FLUSH_TIMEOUT_PINGS: u32 = 30;
+/// Pings kept silent for `CAN2 in use` before polling again anyway, so a busy
+/// reply that no `getCAN` follows cannot silence the tablet for good.
+const BUSY_TIMEOUT_PINGS: u32 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -66,6 +69,8 @@ pub enum Event {
     },
     /// The box refused the unit's automatic fan.
     AutoFanUnsupported,
+    /// `CAN2 in use` was never followed by a `getCAN`; polling resumed.
+    BusyTimedOut,
 }
 
 /// Key used to merge queued writes and the register mirror.
@@ -93,6 +98,10 @@ struct InFlight {
     payload: String,
     writes: Vec<TaggedWrite>,
     retries: u8,
+    /// The dump request: resent only after a nack, never on silence, since
+    /// a resend can collide with the box's long reply (spec §3.3).
+    is_dump: bool,
+    nacked: bool,
 }
 
 pub struct Session {
@@ -102,8 +111,12 @@ pub struct Session {
     in_flight: Option<InFlight>,
     queue: VecDeque<TaggedWrite>,
     can2_busy: bool,
-    global_flush_sent: bool,
-    unit_flush_sent: bool,
+    /// Pings in a row left silent because of `can2_busy`.
+    busy_pings: u32,
+    /// Phase 1 of the dump (the 07 global flush) has been sent.
+    reset_sent: bool,
+    /// Phase 2 of the dump ([`dump_request`]) has been sent.
+    dump_sent: bool,
     /// Units already sent a unit-scoped flush during this dump.
     flushed_units: Vec<(u8, u32)>,
     pings_since_flush: u32,
@@ -132,8 +145,9 @@ impl Session {
             in_flight: None,
             queue: VecDeque::new(),
             can2_busy: false,
-            global_flush_sent: false,
-            unit_flush_sent: false,
+            busy_pings: 0,
+            reset_sent: false,
+            dump_sent: false,
             flushed_units: Vec::new(),
             pings_since_flush: 0,
             unit_confirmed: false,
@@ -219,6 +233,7 @@ impl Session {
             self.events.push(Event::BadChecksum(f.payload.clone()));
         } else if p.starts_with("CAN2 in use") {
             self.can2_busy = true;
+            self.busy_pings = 0;
             self.answered();
         } else if is_legacy_xml(p) {
             let req = crate::legacy::request(p);
@@ -342,15 +357,15 @@ impl Session {
         let (status, body) = rest.split_once(' ').unwrap_or((rest, ""));
         if status != "1" {
             // Nack: leave the in-flight write to be resent.
+            if let Some(inf) = self.in_flight.as_mut() {
+                inf.nacked = true;
+            }
             return;
         }
         // The box accepted whatever we last sent.
         if let Some(done) = self.in_flight.take() {
             self.events.push(Event::WriteConfirmed(done.writes.clone()));
-            if self.phase == Phase::Flushing
-                && self.unit_flush_sent
-                && done.writes.iter().any(|w| w.record.register == 0x06)
-            {
+            if done.is_dump {
                 self.set_phase(Phase::Steady);
             }
         }
@@ -384,31 +399,24 @@ impl Session {
                 && !self.flushed_units.contains(&u)
             {
                 // Every announcing unit gets its own flush (once per
-                // session), so the aircon's registers arrive even if an RF
-                // device announced first, or the aircon announces only after
-                // an earlier unit's flush already took us to Steady.
+                // session), so the aircon's registers arrive even if the dump
+                // request returned only part of them.
                 self.queue_write(flush(r.unit_type, r.uid));
                 self.flushed_units.push(u);
-                self.unit_flush_sent = true;
             }
         }
         self.mirror.insert(key_of(&r), r);
         self.events.push(Event::Register(r));
     }
 
-    fn send_records(&mut self, writes: Vec<TaggedWrite>) -> String {
-        let payload = format!(
-            "setCAN {}",
-            writes
-                .iter()
-                .map(|w| w.record.to_string())
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
+    fn send_records(&mut self, writes: Vec<TaggedWrite>, is_dump: bool) -> String {
+        let payload = set_can(&writes);
         self.in_flight = Some(InFlight {
             payload: payload.clone(),
             writes,
             retries: 0,
+            is_dump,
+            nacked: false,
         });
         payload
     }
@@ -416,11 +424,13 @@ impl Session {
     fn on_ping(&mut self) -> Option<String> {
         // Every Ping after the global flush counts towards the dump timeout,
         // whatever this slot is then used for.
-        if self.phase == Phase::Flushing && self.global_flush_sent {
+        if self.phase == Phase::Flushing && self.reset_sent {
             self.pings_since_flush += 1;
             if self.pings_since_flush > FLUSH_TIMEOUT_PINGS {
-                // The dump never completed (e.g. the unit flush was never
-                // confirmed); don't block writes forever.
+                // The dump never completed; don't block writes forever.
+                if let Some(inf) = self.in_flight.take_if(|f| f.is_dump) {
+                    self.events.push(Event::WriteDropped(inf.writes));
+                }
                 self.set_phase(Phase::Steady);
             }
         }
@@ -434,39 +444,57 @@ impl Session {
         }
         // 3. Resend an unconfirmed write.
         if let Some(inf) = self.in_flight.as_mut() {
+            if inf.is_dump && !inf.nacked {
+                return None;
+            }
             if inf.retries < MAX_RETRIES {
                 inf.retries += 1;
+                inf.nacked = false;
                 return Some(inf.payload.clone());
             }
             let dropped = self.in_flight.take().unwrap();
             self.events.push(Event::WriteDropped(dropped.writes));
         }
-        // 4. Start the register dump.
+        // 4. Request the register dump: the global flush is best-effort
+        // (some boxes never answer it), so the dump request follows on the
+        // next slot whatever the reply.
         if self.phase == Phase::Flushing {
-            if !self.global_flush_sent {
-                self.global_flush_sent = true;
-                return Some(self.send_records(vec![TaggedWrite {
+            if !self.reset_sent {
+                self.reset_sent = true;
+                return Some(set_can(&[TaggedWrite {
                     record: flush(UNIT_AIRCON, 0),
                     tag: 0,
                 }]));
             }
-            if !self.unit_flush_sent && self.pings_since_flush > UNIT_WAIT_PINGS {
-                // No unit announced itself; carry on with what we have.
-                self.set_phase(Phase::Steady);
+            if !self.dump_sent {
+                self.dump_sent = true;
+                let writes = dump_request().map(|record| TaggedWrite { record, tag: 0 });
+                return Some(self.send_records(writes.to_vec(), true));
             }
         }
         // 5. Queued writes, at most 25 per frame.
         if !self.queue.is_empty() {
             let n = self.queue.len().min(MAX_RECORDS);
             let batch: Vec<TaggedWrite> = self.queue.drain(..n).collect();
-            return Some(self.send_records(batch));
+            return Some(self.send_records(batch, false));
         }
         // 6. Empty poll, unless the box said it is busy.
         if self.can2_busy {
-            return None;
+            self.busy_pings += 1;
+            if self.busy_pings <= BUSY_TIMEOUT_PINGS {
+                return None;
+            }
+            self.can2_busy = false;
+            self.events.push(Event::BusyTimedOut);
         }
+        self.busy_pings = 0;
         Some("setCAN ".to_string())
     }
+}
+
+fn set_can(writes: &[TaggedWrite]) -> String {
+    let records: Vec<String> = writes.iter().map(|w| w.record.to_string()).collect();
+    format!("setCAN {}", records.join(" "))
 }
 
 /// A legacy XML reply from the box. Observed on a real box (firmware 6.2):
@@ -501,19 +529,99 @@ mod tests {
             ping(&mut s).as_deref(),
             Some("setCAN 0701000000600000000000000")
         );
-        s.on_frame(&frame("getCAN 1 0703abcde0602030100000000"));
+        // No reply to the global flush: the dump request goes out anyway.
+        assert_eq!(ping(&mut s).as_deref(), Some(DUMP));
+        s.on_frame(&frame(
+            "getCAN 1 0703abcde0602030100000000 0703abcde0501010330000100 0703abcde0301e40030000000",
+        ));
+        assert_eq!(s.phase(), Phase::Steady);
         assert_eq!(ping(&mut s).as_deref(), Some("ackCAN 1"));
         // Firmware ack and unit-scoped flush go out together.
         assert_eq!(
             ping(&mut s).as_deref(),
             Some("setCAN 0701abcde0700000000000000 0701abcde0600000000000000")
         );
+        s.on_frame(&frame("getCAN 1 "));
+        assert_eq!(ping(&mut s).as_deref(), Some("ackCAN 1"));
+        s
+    }
+
+    const DUMP: &str = "setCAN 0801000000600000000000000 0801000000236000000000000";
+
+    /// Negotiate, then send the global flush.
+    fn reset_sent() -> Session {
+        let mut s = Session::new();
+        ping(&mut s);
+        s.on_frame(&frame("CAN2 in use"));
+        assert_eq!(
+            ping(&mut s).as_deref(),
+            Some("setCAN 0701000000600000000000000")
+        );
+        s
+    }
+
+    #[test]
+    fn the_dump_request_is_sent_once_while_unanswered() {
+        let mut s = reset_sent();
+        assert_eq!(ping(&mut s).as_deref(), Some(DUMP));
+        for _ in 0..5 {
+            assert_eq!(ping(&mut s), None);
+        }
+        s.on_frame(&frame("getCAN 1 0703abcde0501010330000100"));
+        assert_eq!(s.phase(), Phase::Steady);
+        assert_eq!(ping(&mut s).as_deref(), Some("ackCAN 1"));
+        assert_eq!(ping(&mut s).as_deref(), Some("setCAN "));
+    }
+
+    #[test]
+    fn a_dump_in_reply_to_the_global_flush_still_gets_the_dump_request() {
+        // An older box (aa_interop README) answers the global flush with
+        // its registers; the dump request then confirms the dump.
+        let mut s = reset_sent();
         s.on_frame(&frame(
             "getCAN 1 0703abcde0501010330000100 0703abcde0301e40030000000",
         ));
-        assert_eq!(s.phase(), Phase::Steady);
+        assert_eq!(s.phase(), Phase::Flushing);
         assert_eq!(ping(&mut s).as_deref(), Some("ackCAN 1"));
-        s
+        assert_eq!(ping(&mut s).as_deref(), Some(DUMP));
+        s.on_frame(&frame("getCAN 1 "));
+        assert_eq!(s.phase(), Phase::Steady);
+        assert_eq!(s.mirror().len(), 2);
+    }
+
+    #[test]
+    fn a_nacked_dump_request_is_acked_then_resent() {
+        let mut s = reset_sent();
+        assert_eq!(ping(&mut s).as_deref(), Some(DUMP));
+        s.on_frame(&frame("getCAN 0"));
+        assert_eq!(ping(&mut s).as_deref(), Some("ackCAN 1"));
+        assert_eq!(ping(&mut s).as_deref(), Some(DUMP));
+        assert_eq!(ping(&mut s), None);
+    }
+
+    #[test]
+    fn a_silent_box_ends_in_steady_polling() {
+        let mut s = reset_sent();
+        let mut polled = false;
+        for _ in 0..(FLUSH_TIMEOUT_PINGS + BUSY_TIMEOUT_PINGS + 5) {
+            polled |= ping(&mut s).as_deref() == Some("setCAN ");
+        }
+        assert_eq!(s.phase(), Phase::Steady);
+        assert!(polled);
+        let ev = s.drain_events();
+        assert!(ev.iter().any(|e| matches!(e, Event::WriteDropped(_))));
+        assert!(ev.contains(&Event::BusyTimedOut));
+    }
+
+    #[test]
+    fn unknown_after_the_dump_request_still_switches_to_legacy() {
+        let mut s = reset_sent();
+        assert_eq!(ping(&mut s).as_deref(), Some(DUMP));
+        s.on_frame(&frame(
+            "<?xml version=\"1.0\" ?><iZS10.3><request>Unknown</request><mac>0000000abcde</mac><ack>0</ack></iZS10.3>",
+        ));
+        assert!(s.is_legacy());
+        assert_eq!(ping(&mut s).as_deref(), Some("getSystemData"));
     }
 
     #[test]
@@ -580,8 +688,12 @@ mod tests {
         ));
         assert!(s.is_legacy());
         assert_eq!(s.phase(), Phase::Steady);
-        // The register flush is not carried over; polling starts.
+        // The register flush is not carried over; polling starts. The dump
+        // request never reaches a legacy box that answers in time.
         assert_eq!(ping(&mut s).as_deref(), Some("getSystemData"));
+        for _ in 0..5 {
+            assert!(!ping(&mut s).unwrap().starts_with("setCAN"));
+        }
     }
 
     #[test]
@@ -773,15 +885,11 @@ mod tests {
     }
 
     #[test]
-    fn goes_steady_if_the_unit_flush_is_never_confirmed() {
-        let mut s = Session::new();
-        ping(&mut s);
-        s.on_frame(&frame("CAN2 in use"));
-        ping(&mut s); // global flush
-        s.on_frame(&frame("getCAN 1 0703abcde0602030100000000"));
-        // The firmware ack + unit flush are nacked every time and dropped.
+    fn goes_steady_if_the_dump_request_is_never_confirmed() {
+        let mut s = reset_sent();
+        // The dump request is nacked every time and dropped.
         for _ in 0..60 {
-            if ping(&mut s).is_some_and(|p| p.starts_with("setCAN 07")) {
+            if ping(&mut s).is_some_and(|p| p.starts_with("setCAN 08")) {
                 s.on_frame(&frame("getCAN 0"));
             }
         }
@@ -790,10 +898,7 @@ mod tests {
 
     #[test]
     fn dump_timeout_counts_pings_spent_on_acks() {
-        let mut s = Session::new();
-        ping(&mut s);
-        s.on_frame(&frame("CAN2 in use"));
-        ping(&mut s); // global flush
+        let mut s = reset_sent();
         s.on_frame(&frame("getCAN 1 0703abcde0602030100000000"));
         // A getCAN before every Ping: every slot goes to an ackCAN.
         for _ in 0..=FLUSH_TIMEOUT_PINGS {
@@ -805,15 +910,13 @@ mod tests {
 
     #[test]
     fn late_announcing_unit_is_flushed_in_steady() {
-        let mut s = Session::new();
-        ping(&mut s);
-        s.on_frame(&frame("CAN2 in use"));
-        ping(&mut s);
+        let mut s = reset_sent();
+        assert_eq!(ping(&mut s).as_deref(), Some(DUMP));
         s.on_frame(&frame("getCAN 1 0803fffff0602030500000000"));
+        assert_eq!(s.phase(), Phase::Steady);
         ping(&mut s); // ackCAN
         ping(&mut s).unwrap(); // RF device's fw ack + flush
-        s.on_frame(&frame("getCAN 1 ")); // confirmed -> Steady
-        assert_eq!(s.phase(), Phase::Steady);
+        s.on_frame(&frame("getCAN 1 "));
         // The aircon announces only now, in a later reply.
         s.on_frame(&frame("getCAN 1 0803abcde0602030400000000"));
         ping(&mut s); // ackCAN
@@ -828,10 +931,8 @@ mod tests {
 
     #[test]
     fn primary_unit_is_the_one_reporting_status() {
-        let mut s = Session::new();
-        ping(&mut s);
-        s.on_frame(&frame("CAN2 in use"));
-        ping(&mut s);
+        let mut s = reset_sent();
+        assert_eq!(ping(&mut s).as_deref(), Some(DUMP));
         // An RF device announces before the aircon.
         s.on_frame(&frame(
             "getCAN 1 0803fffff0602030500000000 0803abcde0602030400000000",
@@ -856,22 +957,24 @@ mod tests {
     }
 
     #[test]
-    fn stays_quiet_while_box_is_busy() {
+    fn stays_quiet_while_box_is_busy_but_not_for_ever() {
         let mut s = synced();
         s.on_frame(&frame("CAN2 in use"));
-        assert_eq!(ping(&mut s), None);
+        for _ in 0..BUSY_TIMEOUT_PINGS {
+            assert_eq!(ping(&mut s), None);
+        }
+        assert_eq!(ping(&mut s).as_deref(), Some("setCAN "));
+        assert!(s.drain_events().contains(&Event::BusyTimedOut));
     }
 
     #[test]
-    fn falls_back_to_steady_if_no_unit_announces() {
-        let mut s = Session::new();
-        ping(&mut s);
+    fn a_get_can_ends_the_busy_wait() {
+        let mut s = synced();
         s.on_frame(&frame("CAN2 in use"));
-        ping(&mut s); // global flush
+        assert_eq!(ping(&mut s), None);
         s.on_frame(&frame("getCAN 1 "));
-        for _ in 0..30 {
-            ping(&mut s);
-        }
-        assert_eq!(s.phase(), Phase::Steady);
+        assert_eq!(ping(&mut s).as_deref(), Some("ackCAN 1"));
+        assert_eq!(ping(&mut s).as_deref(), Some("setCAN "));
+        assert!(!s.drain_events().contains(&Event::BusyTimedOut));
     }
 }
