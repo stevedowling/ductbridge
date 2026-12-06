@@ -167,6 +167,7 @@ pub fn route(
         | "/runScene"
         | "/setLightScene"
         | "/runLightScene"
+        | "/setMonitor"
         | "/ductbridge/resetScene") => {
             let name = p.rsplit('/').next().unwrap_or(p);
             let now = Instant::now();
@@ -181,6 +182,7 @@ pub fn route(
                             crate::scenes::run_scene(&req.query, st, now)?
                         }
                         "resetScene" => crate::scenes::reset_scene(&req.query, st)?,
+                        "setMonitor" => crate::monitors::set_monitor(&req.query, st)?,
                         _ => api::set_my_system(&req.query, st)?,
                     };
                     for w in &plan.writes {
@@ -505,6 +507,18 @@ mod tests {
         let (_, d) = get(addr, "/getSystemData");
         assert_eq!(d["myScenes"]["scenes"]["s10001"]["name"], "Morning");
         assert_eq!(d["myScenes"]["scenesOrder"], json!(["s10001"]));
+        // Events: added from an app, listed in getSystemData.
+        let (_, d) = get(
+            addr,
+            r#"/setMonitor?json={"id":"m1","name":"Hot","events":{"zoneTempEnabled":true,"zoneTempThresholdValue":26}}"#,
+        );
+        assert_eq!(d["ack"], true, "{d}");
+        assert_eq!(d["request"], "setMonitor");
+        let (_, d) = get(addr, "/getSystemData");
+        assert_eq!(d["myMonitors"]["monitors"]["m1"]["name"], "Hot");
+        assert_eq!(d["myMonitors"]["monitorsOrder"], json!(["m1"]));
+        let (_, d) = get(addr, r#"/setMonitor?json={"id":"m1","startTime":9999}"#);
+        assert_eq!(d["ack"], false, "{d}");
         // The official app's endpoints: setLightScene / runLightScene.
         let (_, d) = get(
             addr,

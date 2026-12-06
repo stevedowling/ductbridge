@@ -20,6 +20,7 @@ pub mod frame;
 pub mod http;
 pub mod legacy;
 pub mod log;
+pub mod monitors;
 pub mod pairing;
 pub mod probe;
 pub mod record;

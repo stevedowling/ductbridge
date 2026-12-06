@@ -7,6 +7,8 @@ import '../model/system.dart';
 import '../state/controller.dart';
 import 'climate_card.dart';
 import 'controls.dart';
+import 'events_screen.dart';
+import 'scenes_screen.dart';
 import 'zone_card.dart';
 
 /// Width from which the screen shows controls and zones side by side
@@ -61,6 +63,10 @@ class _HomeScreenState extends State<HomeScreen> {
       ..showSnackBar(SnackBar(content: Text(m)));
   }
 
+  void _push(Widget screen) =>
+      Navigator.of(context)
+          .push(MaterialPageRoute<void>(builder: (_) => screen));
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -79,6 +85,18 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: Icon(Icons.cloud_done_outlined),
                   ),
                 ),
+              if (data != null) ...[
+                IconButton(
+                  icon: const Icon(Icons.auto_awesome_outlined),
+                  tooltip: 'Scenes',
+                  onPressed: () => _push(ScenesScreen(controller: c)),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.bolt_outlined),
+                  tooltip: 'Events',
+                  onPressed: () => _push(EventsScreen(controller: c)),
+                ),
+              ],
               IconButton(
                 icon: const Icon(Icons.settings_outlined),
                 tooltip: 'Settings',

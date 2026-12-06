@@ -193,6 +193,47 @@ class AirconController extends ChangeNotifier {
     });
   }
 
+  /// Adds or updates an event; true once ductbridge has accepted it.
+  Future<bool> saveMonitor(Map<String, Object?> monitor, {String? done}) =>
+      _save(() => client.setMonitor(monitor), done);
+
+  Future<bool> deleteMonitor(Monitor m) =>
+      saveMonitor({'id': m.id, 'name': ''}, done: '${m.name} deleted');
+
+  Future<bool> setMonitorEnabled(Monitor m, bool on) =>
+      saveMonitor({'id': m.id, 'monitorEnabled': on});
+
+  /// Adds or updates a scene; true once ductbridge has accepted it.
+  Future<bool> saveScene(Map<String, Object?> scene, {String? done}) =>
+      _save(() => client.setScene(scene), done);
+
+  /// Deletes a custom scene, or clears a built-in's aircon settings (it
+  /// then does nothing, its default).
+  Future<bool> deleteScene(Scene s) => s.builtIn
+      ? saveScene({
+          'id': s.id,
+          'aircons': <String, Object?>{},
+        }, done: '${s.name} cleared')
+      : saveScene({'id': s.id, 'name': ''}, done: '${s.name} deleted');
+
+  /// A new id for a scene ("s…") or event ("m…"): letters and digits, as
+  /// ductbridge wants, unlikely to clash with one made elsewhere.
+  String newId(String prefix) =>
+      prefix + _now().microsecondsSinceEpoch.toRadixString(36);
+
+  /// Scene and event saves change only ductbridge's own state, so the
+  /// result is there at once: poll straight away.
+  Future<bool> _save(Future<void> Function() send, String? done) {
+    if (!_ready()) return Future.value(false);
+    var ok = false;
+    return _sendNow(() async {
+      await send();
+      ok = true;
+      if (done != null) _say(done);
+      await refresh();
+    }).then((_) => ok);
+  }
+
   static double clampTemp(double t) =>
       ((t * 2).round() / 2).clamp(minSetTemp, maxSetTemp);
 

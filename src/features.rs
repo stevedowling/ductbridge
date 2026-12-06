@@ -163,6 +163,8 @@ pub struct Local {
     pub weekday: u8,
     /// Days since 1970-01-01 in local time (tells one day from the next).
     pub day: u32,
+    /// Seconds since the Unix epoch (UTC), for timestamps shown to apps.
+    pub unix: u64,
 }
 
 /// Which features are currently in control.
@@ -1002,6 +1004,7 @@ mod tests {
             minute,
             weekday: 0,
             day: 0,
+            unix: minute as u64 * 60,
         })
     }
 

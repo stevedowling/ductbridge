@@ -106,4 +106,85 @@ void main() {
     expect(i.mode, Mode.myAuto);
     expect(i.effectiveMode, Mode.heat);
   });
+
+  test('events: order, fields, other triggers, last fired', () {
+    final j = fixture();
+    j['myMonitors'] = {
+      'monitors': {
+        'm1': {
+          'id': 'm1',
+          'name': 'Hot',
+          'monitorEnabled': true,
+          'activeDays': 62,
+          'startTime': 720,
+          'endTime': 1080,
+          'events': {
+            'zoneTempEnabled': true,
+            'zoneTempThresholdValue': 26.5,
+            'zoneTempBelowThresholdSelected': false,
+            'motionEnabled': true,
+            'lastTriggeredTimestamp': 1700000000,
+          },
+          'actions': {
+            'airconsEnabled': true,
+            'lightsEnabled': true,
+            'aircons': {
+              'ac1': {
+                'info': {'state': 'on', 'mode': 'cool'},
+              },
+            },
+          },
+        },
+        'm2': {'id': 'm2', 'name': 'Cold'},
+        'm3': 'not an object',
+      },
+      'monitorsOrder': ['m2', 'm1', 'm2'],
+    };
+    final d = SystemData.tryParse(j)!;
+    expect(d.monitors.map((m) => m.id), ['m2', 'm1']);
+    final m = d.monitor('m1')!;
+    expect(m.enabled, isTrue);
+    expect(m.activeDays, 62);
+    expect((m.startTime, m.endTime, m.allDay), (720, 1080, false));
+    expect((m.zoneTemp, m.threshold, m.below), (true, 26.5, false));
+    expect(m.airconAction, isTrue);
+    expect(m.action, {'state': 'on', 'mode': 'cool'});
+    expect(m.otherTriggers, ['motion', 'lights']);
+    expect(
+      m.lastTriggered,
+      DateTime.fromMillisecondsSinceEpoch(1700000000 * 1000),
+    );
+    final cold = d.monitor('m2')!;
+    expect(
+      (cold.enabled, cold.allDay, cold.lastTriggered),
+      (false, true, null),
+    );
+  });
+
+  test('editable scenes: custom in order, then every built-in, no undo', () {
+    final j = fixture();
+    final my = j['myScenes'] as Map<String, Object?>;
+    final scenes = my['scenes'] as Map<String, Object?>;
+    scenes['s0'] = {'id': 's0', 'name': 'MyUndo'};
+    scenes['sa'] = {
+      'id': 'sa',
+      'name': 'Morning',
+      'timerEnabled': true,
+      'startTime': 390,
+      'activeDays': 62,
+      'aircons': {
+        'ac1': {
+          'info': {'state': 'on'},
+        },
+      },
+    };
+    my['scenesOrder'] = ['sa'];
+    final d = SystemData.tryParse(j)!;
+    expect(d.editableScenes.map((s) => s.id), ['sa', 's1', 's2', 's3', 's4']);
+    // The run chips still hide built-ins that do nothing.
+    expect(d.scenes.map((s) => s.id), ['sa', 's0']);
+    final sa = d.editableScenes.first;
+    expect((sa.timerEnabled, sa.startTime, sa.activeDays), (true, 390, 62));
+    expect(sa.aircon['info'], {'state': 'on'});
+  });
 }

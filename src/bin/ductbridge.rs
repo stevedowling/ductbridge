@@ -49,6 +49,7 @@ fn local_time() -> Option<features::Local> {
             minute: (tm.tm_hour * 60 + tm.tm_min) as u16,
             weekday: tm.tm_wday as u8,
             day: day.max(0) as u32,
+            unix: (t as i64).max(0) as u64,
         })
     }
 }
@@ -113,6 +114,10 @@ fn controller(handle: Handle, state_file: Option<PathBuf>) {
             report(
                 "scenes",
                 handle.submit(now, |st| Ok(ductbridge::scenes::tick(st, now))),
+            );
+            report(
+                "events",
+                handle.submit(now, |st| Ok(ductbridge::monitors::tick(st, now))),
             );
             evaluated = handle.app().0;
         }

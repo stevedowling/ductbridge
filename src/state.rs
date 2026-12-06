@@ -299,6 +299,10 @@ pub struct AppState {
     /// Zone → uid (6 lowercase hex digits) of the wireless sensor ductbridge
     /// paired to it (register boxes; the box cannot report it back).
     pub paired_sensors: BTreeMap<u8, String>,
+    /// Events (`myMonitors`) added and edited from apps.
+    pub monitors: crate::monitors::Monitors,
+    /// Events whose trigger is currently true (fired; edge-triggered).
+    pub monitor_active: std::collections::BTreeSet<String>,
 }
 
 impl Default for AppState {
@@ -328,6 +332,8 @@ impl Default for AppState {
             scene_stop: None,
             scene_last_run: BTreeMap::new(),
             paired_sensors: BTreeMap::new(),
+            monitors: crate::monitors::Monitors::default(),
+            monitor_active: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -374,6 +380,9 @@ impl AppState {
     /// Returns what was repaired.
     pub fn normalize(&mut self) -> Vec<String> {
         let mut fixed = self.scenes.normalize();
+        fixed.extend(self.monitors.normalize());
+        let monitors = &self.monitors.monitors;
+        self.monitor_active.retain(|id| monitors.contains_key(id));
         if !self.my_fan.valid() {
             fixed.push("MyFan settings invalid; reset to defaults".into());
             self.my_fan = MyFanSettings::default();

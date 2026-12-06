@@ -13,7 +13,8 @@ import 'client.dart';
 ///
 /// Changes go the way the last poll went. A `setAircon` that cannot reach
 /// home is sent again through remote: it carries absolute values, so
-/// sending it twice is harmless. Scenes are not resent.
+/// sending it twice is harmless; so are scene and event saves (merged by
+/// id). Running a scene is not resent.
 class FailoverClient implements AirconApi {
   FailoverClient({
     required this.home,
@@ -68,15 +69,28 @@ class FailoverClient implements AirconApi {
   }
 
   @override
-  Future<void> setAircon(Map<String, Object?> aircon) async {
-    if (_via == Via.remote) return remote.setAircon(aircon);
+  Future<void> setAircon(Map<String, Object?> aircon) =>
+      _resendable((c) => c.setAircon(aircon));
+
+  @override
+  Future<void> setMonitor(Map<String, Object?> monitor) =>
+      _resendable((c) => c.setMonitor(monitor));
+
+  @override
+  Future<void> setScene(Map<String, Object?> scene) =>
+      _resendable((c) => c.setScene(scene));
+
+  /// Sends the way the last poll went; from home, resent remotely when home
+  /// cannot be reached (only for requests that are safe to repeat).
+  Future<void> _resendable(Future<void> Function(AirconApi) send) async {
+    if (_via == Via.remote) return send(remote);
     try {
-      await home.setAircon(aircon);
+      await send(home);
     } on ApiException catch (e) {
       if (!_noRoute(e)) rethrow;
       _via = Via.remote;
       _homeTried = _now();
-      await remote.setAircon(aircon);
+      await send(remote);
     }
   }
 

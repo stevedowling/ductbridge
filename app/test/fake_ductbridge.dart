@@ -20,6 +20,8 @@ class FakeDuctbridge extends http.BaseClient {
   final requests = <http.BaseRequest>[];
   final setAirconBodies = <Object?>[];
   final scenesRun = <Object?>[];
+  final monitorBodies = <Map<String, Object?>>[];
+  final sceneBodies = <Map<String, Object?>>[];
   bool applyWrites = true;
   int status = 200;
   String? refuse;
@@ -58,6 +60,14 @@ class FakeDuctbridge extends http.BaseClient {
           }
           reply = {'ack': true, 'request': 'setAircon'};
         }
+      case '/setMonitor':
+        monitorBodies.add(body as Map<String, Object?>);
+        _save(body, 'myMonitors', 'monitors', 'monitorsOrder');
+        reply = {'ack': true, 'request': 'setMonitor'};
+      case '/setScene':
+        sceneBodies.add(body as Map<String, Object?>);
+        _save(body, 'myScenes', 'scenes', 'scenesOrder');
+        reply = {'ack': true, 'request': 'setScene'};
       case '/runScene':
         scenesRun.add(body);
         reply = {'ack': true, 'request': 'runScene'};
@@ -67,6 +77,23 @@ class FakeDuctbridge extends http.BaseClient {
     }
     final bytes = utf8.encode(jsonEncode(reply));
     return http.StreamedResponse(Stream.value(bytes), code, request: request);
+  }
+
+  /// Adds, updates (top-level merge) or deletes (`name: ""`) by id, as
+  /// ductbridge does.
+  void _save(Map<String, Object?> b, String block, String items, String order) {
+    final blk = (system[block] ??= <String, Object?>{}) as Map<String, Object?>;
+    final all = (blk[items] ??= <String, Object?>{}) as Map<String, Object?>;
+    final ids = (blk[order] ??= <Object?>[]) as List;
+    final id = b['id'] as String;
+    if (b['name'] == '') {
+      all.remove(id);
+      ids.remove(id);
+      return;
+    }
+    final cur = (all[id] ??= <String, Object?>{}) as Map<String, Object?>;
+    cur.addAll(b);
+    if (!ids.contains(id) && !RegExp(r'^s[0-4]$').hasMatch(id)) ids.add(id);
   }
 
   static void _merge(Map<String, Object?> into, Map<String, Object?> patch) {
