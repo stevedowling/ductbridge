@@ -94,6 +94,8 @@ void main() {
       200,
       scrollable: find.byType(Scrollable).last,
     );
+    await tester.ensureVisible(find.text('Room sensors (MyFan)'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Room sensors (MyFan)'));
     await tester.pump();
     await tester.pump();
@@ -151,6 +153,14 @@ void main() {
         'info': {'aaAutoFanModeEnabled': false, 'fan': 'auto'},
       },
     });
+    await close(tester);
+  });
+
+  testWidgets('the choices are radio buttons, one group each', (tester) async {
+    await launch(tester);
+    await _openAutoSettings(tester);
+    expect(find.byType(RadioListTile<bool>), findsNWidgets(4));
+    expect(find.byType(RadioGroup<bool>), findsNWidgets(2));
     await close(tester);
   });
 

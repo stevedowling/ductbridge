@@ -289,10 +289,11 @@ class FeatureList extends StatelessWidget {
             info.quietNightRunning
                 ? 'Running now'
                 : 'Overnight, once every room is cool enough, stops cooling '
-                      'and runs just the fan (or low fan: see Settings), which '
-                      'is quieter and saves power. Humidity can rise. Cooling '
-                      'comes back if a room gets too warm; your settings '
-                      'return in the morning.',
+                      'and runs just the fan, which is quieter and saves power '
+                      'but lets humidity rise. Or, if set in Settings → Quiet '
+                      'night, keeps cooling on low fan instead. Cooling comes '
+                      'back if a room gets too warm; your settings return in '
+                      'the morning.',
           ),
           value: info.quietNight!,
           onChanged: controller.setQuietNight,

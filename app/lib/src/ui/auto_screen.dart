@@ -34,23 +34,28 @@ class AutoScreen extends StatelessWidget {
               style: text.titleSmall?.copyWith(color: scheme.primary),
             ),
           );
+          // One choice: false = unit decides, true = room sensors.
           Widget choice({
-            required bool selected,
+            required bool rooms,
             required String title,
             required String subtitle,
-            required ValueChanged<bool> onPick,
-            required bool rooms,
-          }) => ListTile(
+          }) => RadioListTile<bool>(
+            value: rooms,
             enabled: enabled,
-            leading: Icon(
-              selected ? Icons.radio_button_checked : Icons.radio_button_off,
-              color: selected ? scheme.primary : null,
-            ),
             title: Text(title),
             subtitle: Text(subtitle),
             isThreeLine: true,
-            selected: selected,
-            onTap: selected ? null : () => onPick(rooms),
+          );
+          Widget group(
+            bool value,
+            ValueChanged<bool> onPick,
+            List<Widget> choices,
+          ) => RadioGroup<bool>(
+            groupValue: value,
+            onChanged: (v) {
+              if (enabled && v != null && v != value) onPick(v);
+            },
+            child: Column(children: choices),
           );
           final roomMode = info.myAuto == true;
           final roomFan = info.smartFanEnabled == true;
@@ -69,29 +74,28 @@ class AutoScreen extends StatelessWidget {
                 ),
               ),
               header('Auto mode'),
-              choice(
-                selected: !roomMode,
-                rooms: false,
-                title: 'Unit decides',
-                subtitle:
-                    'The air conditioner chooses heating or cooling from its '
-                    'own sensor, aiming at the main temperature. Room '
-                    'sensors are not used.',
-                onPick: controller.setAutoModeRooms,
-              ),
-              if (info.myAuto != null) ...[
+              group(roomMode, controller.setAutoModeRooms, [
                 choice(
-                  selected: roomMode,
-                  rooms: true,
-                  title: 'Room sensors (MyAuto)',
+                  rooms: false,
+                  title: 'Unit decides',
                   subtitle:
-                      'ductbridge chooses heating or cooling from every '
-                      'room\'s sensor: cooling when a room is above the cool '
-                      'target, heating when one is below the heat target. '
-                      'Each room is set to the target in use and the room '
-                      'that needs it most becomes MyZone.',
-                  onPick: controller.setAutoModeRooms,
+                      'The air conditioner chooses heating or cooling from its '
+                      'own sensor, aiming at the main temperature. Room '
+                      'sensors are not used.',
                 ),
+                if (info.myAuto != null)
+                  choice(
+                    rooms: true,
+                    title: 'Room sensors (MyAuto)',
+                    subtitle:
+                        'ductbridge chooses heating or cooling from every '
+                        'room\'s sensor: cooling when a room is above the cool '
+                        'target, heating when one is below the heat target. '
+                        'Each room is set to the target in use and the room '
+                        'that needs it most becomes MyZone.',
+                  ),
+              ]),
+              if (info.myAuto != null) ...[
                 if (roomMode) ...[
                   NumberStepper(
                     label: 'Cool above',
@@ -129,25 +133,24 @@ class AutoScreen extends StatelessWidget {
                   ),
                 ),
               header('Auto fan'),
-              choice(
-                selected: !roomFan,
-                rooms: false,
-                title: 'Unit decides',
-                subtitle:
-                    'The air conditioner sets its own fan speed. If it has '
-                    'no automatic fan, ductbridge uses high.',
-                onPick: controller.setAutoFanRooms,
-              ),
-              choice(
-                selected: roomFan,
-                rooms: true,
-                title: 'Room sensors (MyFan)',
-                subtitle:
-                    'ductbridge picks low, medium or high from how far each '
-                    'room is from its temperature and how open the zones '
-                    'are. Low in Dry mode and during Quiet night.',
-                onPick: controller.setAutoFanRooms,
-              ),
+              group(roomFan, controller.setAutoFanRooms, [
+                choice(
+                  rooms: false,
+                  title: 'Unit decides',
+                  subtitle:
+                      'The air conditioner sets its own fan speed. If the unit '
+                      'has no automatic fan, the speed will not change: choose '
+                      'room sensors instead.',
+                ),
+                choice(
+                  rooms: true,
+                  title: 'Room sensors (MyFan)',
+                  subtitle:
+                      'ductbridge picks low, medium or high from how far each '
+                      'room is from its temperature and how open the zones '
+                      'are. Low in Dry mode and during Quiet night.',
+                ),
+              ]),
               if (roomFan)
                 ListTile(
                   leading: const Icon(Icons.tune),
