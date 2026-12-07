@@ -194,15 +194,19 @@ fn reflects(write: &Record, read: &Record) -> bool {
 impl BusState {
     /// Does the unit have its own automatic fan? Config `auto_fan`; `auto`
     /// goes by the unit type the box reports (register 02), and counts a
-    /// type not in the list, or no report yet, as having one.
+    /// type not in the list, or no report yet, as having one, until the box
+    /// refuses auto fan.
     pub fn auto_fan_ok(&self) -> bool {
         match self.offered.auto_fan {
             crate::features::AutoFan::On => true,
             crate::features::AutoFan::Off => false,
-            crate::features::AutoFan::Auto => self
-                .unit_type()
-                .and_then(crate::features::unit_has_auto_fan)
-                .unwrap_or(true),
+            crate::features::AutoFan::Auto => {
+                !self.auto_fan_unsupported
+                    && self
+                        .unit_type()
+                        .and_then(crate::features::unit_has_auto_fan)
+                        .unwrap_or(true)
+            }
         }
     }
 
@@ -894,7 +898,7 @@ impl Bridge {
                     if !st.auto_fan_unsupported {
                         st.auto_fan_unsupported = true;
                         log_warn!(
-                            "the control box refused auto fan: if the unit has none, set auto_fan = false in the config"
+                            "the control box refused auto fan: not used until restart; if the unit has none, set auto_fan = false in the config"
                         );
                     }
                 }

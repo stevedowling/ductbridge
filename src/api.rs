@@ -1290,6 +1290,16 @@ pub(crate) mod tests {
         // The config overrides the list.
         st.offered.auto_fan = crate::features::AutoFan::Off;
         assert!(!st.auto_fan_ok());
+        // `auto`: a refusal by the box stops it; `true` still overrides.
+        st.offered.auto_fan = crate::features::AutoFan::Auto;
+        st.auto_fan_unsupported = true;
+        assert!(!st.auto_fan_ok());
+        assert_eq!(capabilities(&st)["autoFan"], false);
+        assert_eq!(capabilities(&st)["autoFanRefused"], true);
+        let e = sa(&q(r#"{"ac1":{"info":{"fan":"auto"}}}"#), &st).unwrap_err();
+        assert!(e.contains("no automatic fan"), "{e}");
+        st.offered.auto_fan = crate::features::AutoFan::On;
+        assert!(st.auto_fan_ok());
     }
 
     #[test]

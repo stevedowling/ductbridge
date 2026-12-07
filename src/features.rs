@@ -2250,6 +2250,14 @@ mod tests {
             status_write(&evaluate(&st, Instant::now(), at(NOON))).map(|p| p[2]),
             Some(FAN_LOW)
         );
+        // Same once the box has refused auto fan (config `auto`): no more
+        // auto fan requests.
+        st.offered.auto_fan = AutoFan::Auto;
+        st.auto_fan_unsupported = true;
+        assert_eq!(
+            status_write(&evaluate(&st, Instant::now(), at(NOON))).map(|p| p[2]),
+            Some(FAN_LOW)
+        );
         // Not selected, or unit off: MyFan does nothing.
         let not_sel = AppState {
             my_fan_selected: false,

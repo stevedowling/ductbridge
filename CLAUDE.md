@@ -325,8 +325,9 @@ control must not depend on the internet).
   so far 0x19 Samsung DVM = yes; unlisted or unreported = yes) / `true` /
   `false`. Without one: `setAircon` fan "auto" refused, scenes leave it
   out, a fan reported on auto is set to low (`fan_fallback`), MyFan
-  switched off uses low. A legacy box refusing `fanSpeed=4` only sets
-  `BusState::auto_fan_unsupported` (warned: check `auto_fan`), reported by
+  switched off uses low. A legacy box refusing `fanSpeed=4` sets
+  `BusState::auto_fan_unsupported` (warned: check `auto_fan`); with `auto`
+  that counts as no auto fan until restart (`true` still overrides), and is reported by
   the open `GET /ductbridge/capabilities` (`autoFan`, `autoFanRefused`;
   no login, for the companion app). The old `myfan` key is accepted and
   ignored (warning).
