@@ -56,9 +56,14 @@ class AirconController extends ChangeNotifier {
   Future<void> _sending = Future.value();
   bool _polling = false;
   bool _disposed = false;
+  Capabilities _capabilities = Capabilities.unknown;
 
   /// What to show: the last report with pending changes applied.
   SystemData? get data => _view;
+
+  /// What the system offers beyond [data]; fetched once each time
+  /// ductbridge is reached after not being reachable (start, reconnect).
+  Capabilities get capabilities => _capabilities;
   LinkState get link => _link;
 
   /// How ductbridge was last reached (home or through Cloudflare).
@@ -95,6 +100,7 @@ class AirconController extends ChangeNotifier {
       final d = await client.fetchSystem();
       if (_disposed) return;
       _server = d;
+      if (_link != LinkState.ok) unawaited(_loadCapabilities());
       _link = LinkState.ok;
       _linkMessage = null;
       _lastOk = _now();
@@ -112,6 +118,20 @@ class AirconController extends ChangeNotifier {
       _setLink(LinkState.unreachable, e.message);
     } finally {
       _polling = false;
+    }
+  }
+
+  Future<void> _loadCapabilities() async {
+    try {
+      final c = Capabilities.parse(
+        await client.ductbridgeGet('/ductbridge/capabilities'),
+      );
+      if (_disposed) return;
+      _capabilities = c;
+      notifyListeners();
+    } on ApiException {
+      // An older ductbridge, or a passing failure: keep what we have; the
+      // next reconnect asks again.
     }
   }
 

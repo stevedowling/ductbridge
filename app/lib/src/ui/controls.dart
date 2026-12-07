@@ -64,9 +64,10 @@ class FanSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     // One Auto: the unit's own, or ductbridge's room-sensor fan (MyFan)
-    // when that is switched on in Settings → Auto mode and fan.
-    final auto = autoFanFor(info);
-    final fans = [Fan.low, Fan.medium, Fan.high, auto];
+    // when that is switched on in Settings → Auto mode and fan. None when
+    // the unit has no automatic fan and MyFan is off.
+    final auto = autoFanFor(info, controller.capabilities);
+    final fans = [Fan.low, Fan.medium, Fan.high, ?auto];
     final fan = info.fan;
     return _Choice<Fan>(
       values: fans,
@@ -349,6 +350,9 @@ Mode autoModeFor(AirconInfo info) =>
     info.myAuto == true ? Mode.myAuto : Mode.auto;
 
 /// The main screen's single Auto fan: ductbridge's room-sensor fan (MyFan)
-/// when it is switched on, else the unit's own.
-Fan autoFanFor(AirconInfo info) =>
-    info.smartFanEnabled == true ? Fan.smart : Fan.auto;
+/// when it is switched on, else the unit's own; null when the unit has no
+/// automatic fan either.
+Fan? autoFanFor(AirconInfo info, Capabilities caps) {
+  if (info.smartFanEnabled == true) return Fan.smart;
+  return caps.autoFan ? Fan.auto : null;
+}

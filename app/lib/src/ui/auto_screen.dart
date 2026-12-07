@@ -39,9 +39,10 @@ class AutoScreen extends StatelessWidget {
             required bool rooms,
             required String title,
             required String subtitle,
+            bool available = true,
           }) => RadioListTile<bool>(
             value: rooms,
-            enabled: enabled,
+            enabled: enabled && available,
             title: Text(title),
             subtitle: Text(subtitle),
             isThreeLine: true,
@@ -59,6 +60,7 @@ class AutoScreen extends StatelessWidget {
           );
           final roomMode = info.myAuto == true;
           final roomFan = info.smartFanEnabled == true;
+          final caps = controller.capabilities;
           final cool = info.myAutoCoolTarget ?? 24;
           final heat = info.myAutoHeatTarget ?? 20;
           return ListView(
@@ -136,21 +138,43 @@ class AutoScreen extends StatelessWidget {
               group(roomFan, controller.setAutoFanRooms, [
                 choice(
                   rooms: false,
+                  available: caps.autoFan,
                   title: 'Unit decides',
-                  subtitle:
-                      'The air conditioner sets its own fan speed. If the unit '
-                      'has no automatic fan, the speed will not change: choose '
-                      'room sensors instead.',
+                  subtitle: caps.autoFan
+                      ? 'The air conditioner sets its own fan speed.'
+                      : 'This unit has no automatic fan (ductbridge\'s '
+                            'auto_fan setting), so Auto is not offered for '
+                            'the fan unless room sensors are chosen.',
                 ),
-                choice(
-                  rooms: true,
-                  title: 'Room sensors (MyFan)',
-                  subtitle:
-                      'ductbridge picks low, medium or high from how far each '
-                      'room is from its temperature and how open the zones '
-                      'are. Low in Dry mode and during Quiet night.',
-                ),
+                if (info.smartFanEnabled != null)
+                  choice(
+                    rooms: true,
+                    title: 'Room sensors (MyFan)',
+                    subtitle:
+                        'ductbridge picks low, medium or high from how far '
+                        'each room is from its temperature and how open the '
+                        'zones are. Low in Dry mode and during Quiet night.',
+                  ),
               ]),
+              if (info.smartFanEnabled == null)
+                const ListTile(
+                  leading: Icon(Icons.info_outline),
+                  title: Text('Room-sensor fan is not offered'),
+                  subtitle: Text(
+                    'It is switched off in ductbridge\'s config file '
+                    '(features).',
+                  ),
+                ),
+              if (caps.autoFanRefused)
+                ListTile(
+                  leading: Icon(Icons.warning_amber, color: scheme.error),
+                  title: const Text('The unit refused automatic fan'),
+                  subtitle: const Text(
+                    'ductbridge\'s auto_fan setting may be wrong: if the unit '
+                    'has no automatic fan, set auto_fan = false in '
+                    '/etc/ductbridge.conf and restart ductbridge.',
+                  ),
+                ),
               if (roomFan)
                 ListTile(
                   leading: const Icon(Icons.tune),

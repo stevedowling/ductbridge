@@ -45,6 +45,11 @@ older versions.
     the official app's MyAuto and MyFan options (`myAutoModeEnabled`,
     `aaAutoFanModeEnabled`), so a change shows there and in Home Assistant
     too. Switching while on Auto changes the running mode or fan at once.
+    When ductbridge (0.13 or later, `GET /ductbridge/capabilities`, asked
+    once per connection) says the unit has no automatic fan, "unit decides"
+    is greyed out and the main screen shows no fan Auto unless MyFan is on;
+    if the box refused the automatic fan, a warning points at `auto_fan`.
+    MyFan left out of ductbridge's `features` hides its choice.
   - **Status**: control box firmware, unit type, activation (a warning when
     an activation code is set), wireless System ID, zones, constant zones,
     error code; with the login also ductbridge's version, the transport

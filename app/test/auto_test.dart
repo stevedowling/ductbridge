@@ -169,4 +169,78 @@ void main() {
     expect(find.textContaining('runs just the fan'), findsOneWidget);
     await close(tester);
   });
+
+  testWidgets('no fan Auto when the unit has none and MyFan is off', (
+    tester,
+  ) async {
+    final fake = FakeDuctbridge()
+      ..capabilities = {'autoFan': false, 'autoFanRefused': false};
+    await launch(tester, fake: fake);
+    await tester.pumpAndSettle();
+    expect(find.text('Auto'), findsOneWidget);
+    await _openAutoSettings(tester);
+    final unit = tester.widgetList<RadioListTile<bool>>(
+      find.byType(RadioListTile<bool>),
+    );
+    expect(unit.where((t) => t.enabled == false), hasLength(1));
+    await close(tester);
+  });
+
+  testWidgets('fan Auto is MyFan when the unit has none but MyFan is on', (
+    tester,
+  ) async {
+    final fake = FakeDuctbridge()
+      ..capabilities = {'autoFan': false, 'autoFanRefused': false};
+    _info(fake)['aaAutoFanModeEnabled'] = true;
+    await launch(tester, fake: fake);
+    await tester.pumpAndSettle();
+    expect(find.text('Auto'), findsNWidgets(2));
+    await _tapAuto(tester, fan: true);
+    expect(fake.setAirconBodies.last, {
+      'ac1': {
+        'info': {'fan': 'autoAA'},
+      },
+    });
+    await close(tester);
+  });
+
+  testWidgets('an older ductbridge without capabilities keeps fan Auto', (
+    tester,
+  ) async {
+    final fake = FakeDuctbridge()..capabilities = null;
+    await launch(tester, fake: fake);
+    await tester.pumpAndSettle();
+    expect(find.text('Auto'), findsNWidgets(2));
+    await close(tester);
+  });
+
+  testWidgets('MyFan not offered: no room-sensor fan choice', (tester) async {
+    final fake = FakeDuctbridge();
+    _info(fake).remove('aaAutoFanModeEnabled');
+    await launch(tester, fake: fake);
+    await _openAutoSettings(tester);
+    await tester.scrollUntilVisible(
+      find.text('Room-sensor fan is not offered'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.text('Room sensors (MyFan)'), findsNothing);
+    expect(find.text('Room-sensor fan is not offered'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('a refused automatic fan is shown', (tester) async {
+    final fake = FakeDuctbridge()
+      ..capabilities = {'autoFan': true, 'autoFanRefused': true};
+    await launch(tester, fake: fake);
+    await tester.pumpAndSettle();
+    await _openAutoSettings(tester);
+    await tester.scrollUntilVisible(
+      find.text('The unit refused automatic fan'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.text('The unit refused automatic fan'), findsOneWidget);
+    await close(tester);
+  });
 }

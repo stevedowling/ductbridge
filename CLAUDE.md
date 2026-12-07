@@ -683,7 +683,10 @@ ductbridge 401 is told apart from Cloudflare's by its JSON body
 `/ductbridge/diagnostics`), Auto mode and fan (`ui/auto_screen.dart`:
 the official app's MyAuto/MyFan options through `setAircon`; the main
 screen has one Auto mode and one Auto fan, which send `myauto`/`autoAA`
-when those are on, else `auto`), Quiet night and Auto fan tuning
+when those are on, else `auto`; no fan Auto when
+`/ductbridge/capabilities` (fetched once each time ductbridge is reached
+again; absent on older versions = all offered) says `autoFan: false` and
+MyFan is off; `autoFanRefused` shows a warning), Quiet night and Auto fan tuning
 (`/ductbridge/settings`/`setSettings`), Zone balancing
 (`/ductbridge/setDampers`, needs ductbridge 0.12). Scenes and Events screens (app
 bar) add, edit and delete them (`ui/scenes_screen.dart`,

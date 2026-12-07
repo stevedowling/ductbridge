@@ -268,7 +268,9 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     final paths = [
       for (final r in fake.requests)
-        if (r.url.path != '/getSystemData') r.url.path,
+        if (r.url.path != '/getSystemData' &&
+            r.url.path != '/ductbridge/capabilities')
+          r.url.path,
     ];
     expect(paths, ['/setAircon', '/runScene']);
     c.dispose();
