@@ -557,8 +557,9 @@ client writes carried over). The session then goes Steady and:
 
 `ductbridge --simulate` runs the daemon (active mode) against `sim::SimLink`
 instead of the serial port: unit 07:abcde, 4 zones (1–2 with sensors),
-fresh air fitted. It answers getSystemData/flushes/writes like a CB,
-reports changes in reply to empty polls, re-reports status every 30 s
+fresh air fitted, register 02 (`SIM_UNIT_INFO`, made-up values) in its dump. It answers getSystemData/flushes/writes like a CB,
+reports changes in reply to empty polls (an empty `getCAN 1 ` when nothing
+changed, as a real box does), re-reports status every 30 s
 (keeps the unit online) and drifts sensor temperatures towards the setpoint
 while cooling/heating. For trying the phone app / HA without hardware.
 `--simulate-legacy` (config `simulate = legacy`) runs the same system as an
