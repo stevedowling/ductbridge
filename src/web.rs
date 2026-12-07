@@ -7,7 +7,7 @@
 //! log in (`POST /ductbridge/login`) and get a session cookie (HttpOnly,
 //! SameSite=Strict, 30 days; sessions are kept in memory, so a restart
 //! logs everyone out). Everything else under `/ductbridge/` needs that
-//! cookie. POST bodies must be JSON, which a cross-site form cannot send.
+//! cookie, except `/ductbridge/capabilities` (what the system offers). POST bodies must be JSON, which a cross-site form cannot send.
 //! With config `web_auth = off` there is no login at all.
 //!
 //! The tablet API (`/getSystemData`, `/setAircon`, scenes, …) stays open,
@@ -204,6 +204,12 @@ impl Web {
                 ],
             },
             ("/ductbridge/auth", false) => Reply::json(200, self.status(req, now).to_string()),
+            // What the system offers, for the companion app's controls: no
+            // login, like the tablet API it goes with.
+            ("/ductbridge/capabilities", false) => {
+                let (status, body) = api(req);
+                Reply::json(status, body)
+            }
             (
                 p @ ("/ductbridge/setup"
                 | "/ductbridge/login"
@@ -608,6 +614,21 @@ mod tests {
         assert_eq!(
             web.route(&get("/ductbridge/settings", &c2), later, api)
                 .status,
+            401
+        );
+    }
+
+    #[test]
+    fn capabilities_need_no_login() {
+        let web = Web::with_credentials(None);
+        let now = Instant::now();
+        assert_eq!(
+            web.route(&get("/ductbridge/capabilities", ""), now, api)
+                .status,
+            200
+        );
+        assert_eq!(
+            web.route(&get("/ductbridge/settings", ""), now, api).status,
             401
         );
     }

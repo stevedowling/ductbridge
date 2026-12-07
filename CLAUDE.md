@@ -279,11 +279,16 @@ night does not start, a running one waits, and the daemon warns once. The
 service deliberately does not wait for time sync at startup (aircon
 control must not depend on the internet).
 
-- Offered features (config `features`, default all three:
-  `climate_control`, `myauto`, `quiet_night`; `Offered`, in
-  `BusState::offered`). Some original tablets do not offer all three (quiet
+- Offered features (config `features`, default all four:
+  `climate_control`, `myauto`, `quiet_night`, `my_fan`; `Offered`, in
+  `BusState::offered`). Some original tablets do not offer all four (quiet
   night is the app's MySleep$aver), and HA only creates controls for the
-  `*Enabled` keys it sees. A feature not offered: its settings keys are left
+  `*Enabled` keys it sees. MyFan was always offered before 0.13, so an
+  older config listing `features` hides it until `my_fan` is added. MyFan
+  not offered: `aaAutoFanModeEnabled` left out, `myFanSpeedIsRunning`
+  false, the box's fan reported, `autoAA` refused (scenes leave it out);
+  one that was running is replaced by auto fan (or low) and unselected
+  (`features::fan_fallback`). A feature not offered: its settings keys are left
   out of `getSystemData` (`*IsRunning` stays), `setAircon` refuses them and
   mode "myauto" (`ack:false`), and the planner sees it as off
   (`Offered::effective`; a running quiet night ends and restores), but its
@@ -310,13 +315,21 @@ control must not depend on the internet).
   cool m−set, heat set−m, auto |m−set|); average over all zones → low ≤ 50,
   medium ≤ 75, else high, 5-point hysteresis; worst open sensor zone floor
   ≥ 1.5 °C → high, ≥ 0.5 °C → medium (0.2 °C hysteresis). Dry → low; quiet
-  night running → low; switched off but selected → auto, or high when the
+  night running → low; switched off but selected → auto, or low when the
   box has no auto fan. Recomputed in `features::evaluate` (30 s and on
   state changes) and at once in `setAircon`, merged into the same status
   write as MyAuto/climate control, sent only on change; logged at debug.
-  No constant-zone top-up. Auto fan: config `auto_fan` = `auto` (default;
-  until the box refuses `fanSpeed=4` → `BusState::auto_fan_unsupported`) /
-  `true` / `false`. The old `myfan` key is accepted and ignored (warning).
+  No constant-zone top-up. Auto fan (`BusState::auto_fan_ok`): config
+  `auto_fan` = `auto` (default: by the unit type the box reports,
+  `features::unit_has_auto_fan`, only types observed on a real system,
+  so far 0x19 Samsung DVM = yes; unlisted or unreported = yes) / `true` /
+  `false`. Without one: `setAircon` fan "auto" refused, scenes leave it
+  out, a fan reported on auto is set to low (`fan_fallback`), MyFan
+  switched off uses low. A legacy box refusing `fanSpeed=4` only sets
+  `BusState::auto_fan_unsupported` (warned: check `auto_fan`), reported by
+  the open `GET /ductbridge/capabilities` (`autoFan`, `autoFanRefused`;
+  no login, for the companion app). The old `myfan` key is accepted and
+  ignored (warning).
 - Scenes (`AppState::scenes`, `src/scenes.rs`). The official app uses
   `GET /setLightScene?json={scene}` and `/runLightScene?json={scene}` (only
   the object's `id` is used) for scenes, aircon-only ones included;

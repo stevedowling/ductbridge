@@ -251,6 +251,7 @@ pub fn route(
             }
             (200, body.to_string())
         }
+        "/ductbridge/capabilities" => (200, api::capabilities(&handle.snapshot()).to_string()),
         "/ductbridge/status" => {
             let st = handle.snapshot();
             let body = json!({
@@ -601,6 +602,8 @@ mod tests {
         let (_, d) = get(addr, r#"/runScene?json="s10001""#);
         assert_eq!(d["ack"], false);
         assert_eq!(get(addr, "/nope").0, 404);
+        let (status, c) = get(addr, "/ductbridge/capabilities");
+        assert_eq!((status, &c["autoFan"]), (200, &json!(true)));
         let (status, s) = get(addr, "/ductbridge/status");
         assert_eq!(status, 200);
         assert_eq!(s["transport"], "register");
