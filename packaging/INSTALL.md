@@ -235,7 +235,7 @@ tablet API they use is open, as on the original tablet.
 
 Temperature sensors: some models take their zone from DIP switches on the sensor and need no pairing. To replace one, set the new sensor's switches to the same zone as the old one; ductbridge plays no part. Each zone should have exactly one sensor set to it: two sensors on the same zone show as a sensor clash (`tempSensorClash`).
 
-Sensors that are paired from the tablet instead cannot be paired with ductbridge yet. Keep the original tablet: to pair a sensor, stop the service, plug the tablet back in, pair it there, then unplug it and start the service again. The control box holds the pairing, so ductbridge should then show that zone's temperature: check that it does.
+Sensors that are paired from the tablet instead cannot be paired from the phone app: its pairing screen gets a "not supported" reply (`setZoneSensor`). On a newer register box, try the web app's Sensors tab (experimental, see "Newer control boxes"); on an older XML box, or if that fails, keep the original tablet: to pair a sensor, stop the service, plug the tablet back in, pair it there, then unplug it and start the service again. The control box holds the pairing, so ductbridge should then show that zone's temperature: check that it does.
 
 ## 8. Verify on install day
 

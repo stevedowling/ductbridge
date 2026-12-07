@@ -219,7 +219,10 @@ PyPI client. Behaviour worth knowing:
   over current register values; all-or-nothing; unsupported fields
   (lights, things) are rejected with
   `{"ack":false,"reason":…}`.
-  Reply is always HTTP 200 with `ack`. Filter: `filterCleanStatus` is reported from
+  Reply is always HTTP 200 with `ack`. Known tablet endpoints that are not
+  supported (`setLights`, `setThings`, `setZoneSensor`, `setSnapShot`,
+  `setClock`, `setZoneTimer`, `setSystemData`) answer the same way, 200
+  `ack:false` with a reason (logged at info); other unknown paths 404. Filter: `filterCleanStatus` is reported from
   the box's flag (register 01 byte 6; legacy `filterCleanWarning`), so
   apps show the box's filter warning. `filterCleanStatus: 0` resets it
   (untested on hardware; logged "unverified"): register boxes get register

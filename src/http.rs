@@ -263,13 +263,29 @@ pub fn route(
             });
             (200, body.to_string())
         }
-        p @ ("/setLights" | "/setThings") => {
+        p if unsupported_reason(p).is_some() => {
             let name = &p[1..];
-            let r = Err(format!("{name} is not supported"));
-            (200, api::ack(name, &r).to_string())
+            let reason = unsupported_reason(p).unwrap_or_default();
+            // Logged at info so install day shows which app requests are not supported.
+            log_info!("http: unsupported request {p}: answered ack false");
+            (200, api::ack(name, &Err(reason)).to_string())
         }
         _ => (404, json!({"error": "not found"}).to_string()),
     }
+}
+
+/// Tablet endpoints ductbridge knows of but does not support. Apps get
+/// `{"ack":false,"reason":…}` they can show, not a 404.
+fn unsupported_reason(path: &str) -> Option<String> {
+    let name = path.strip_prefix('/')?;
+    Some(match name {
+        "setZoneSensor" => "pairing a sensor from the phone app is not supported: use the \
+             Sensors tab of ductbridge's web app (newer control boxes only)"
+            .into(),
+        "setLights" | "setThings" | "setSnapShot" | "setClock" | "setZoneTimer"
+        | "setSystemData" => format!("{name} is not supported"),
+        _ => return None,
+    })
 }
 
 pub fn response(status: u16, body: &str) -> Vec<u8> {
@@ -520,6 +536,20 @@ mod tests {
         assert_eq!(out, encode("setCAN 0701abcde0500020330000100"));
 
         assert_eq!(get(addr, "/setLights?json={}").1["ack"], false);
+        // Known tablet endpoints that are not supported: ack false, not 404.
+        for p in [
+            "/setZoneSensor?json={}",
+            "/setSnapShot",
+            "/setClock",
+            "/setZoneTimer",
+        ] {
+            let (status, d) = get(addr, p);
+            assert_eq!((status, &d["ack"]), (200, &json!(false)), "{p}");
+            assert!(d["reason"].as_str().is_some_and(|r| !r.is_empty()), "{p}");
+        }
+        let (_, d) = get(addr, "/setZoneSensor?json={}");
+        assert!(d["reason"].as_str().unwrap().contains("Sensors tab"));
+        assert_eq!(get(addr, "/setNothing").0, 404);
         // Scenes: added from an app, listed in getSystemData.
         let (_, d) = get(
             addr,
