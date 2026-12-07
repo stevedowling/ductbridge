@@ -145,7 +145,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 229 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. Unit-tested (`cargo test`); smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
