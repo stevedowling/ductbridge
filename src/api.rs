@@ -57,6 +57,7 @@ fn feature_keys(o: Offered) -> impl Iterator<Item = &'static str> {
         (o.my_auto, "myAutoCoolTargetTemp"),
         (o.my_auto, "myAutoHeatTargetTemp"),
         (o.quiet_night, "quietNightModeEnabled"),
+        (o.my_fan, "aaAutoFanModeEnabled"),
     ]
     .into_iter()
     .filter(|(offered, _)| !offered)
@@ -284,12 +285,16 @@ pub fn system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value,
         }
     }
     // MyFan is run by ductbridge: switched in the app's options, and while
-    // selected the app sees "autoAA" whatever speed the box has.
-    ac.insert("aaAutoFanModeEnabled".into(), json!(st.app.my_fan_enabled));
-    if st.app.my_fan_selected {
+    // selected the app sees "autoAA" whatever speed the box has. Not
+    // offered (config features): no option, and the box's own fan shows.
+    let my_fan = st.offered.my_fan && st.app.my_fan_selected;
+    if st.offered.my_fan {
+        ac.insert("aaAutoFanModeEnabled".into(), json!(st.app.my_fan_enabled));
+    }
+    if my_fan {
         ac.insert("fan".into(), json!("autoAA"));
     }
-    ac.insert("myFanSpeedIsRunning".into(), json!(st.app.my_fan_selected));
+    ac.insert("myFanSpeedIsRunning".into(), json!(my_fan));
     Ok(d)
 }
 
@@ -769,6 +774,14 @@ fn info_write(
                 let s = as_str(val, "fan")?;
                 let f = fan_from_name(s)
                     .ok_or_else(|| format!("fan {s:?} (low, medium, high, auto or autoAA)"))?;
+                if f == 5 && !offered.my_fan {
+                    return Err("fan \"autoAA\": MyFan is not offered (config features)".into());
+                }
+                if f == 4 && !auto_fan_ok {
+                    return Err(
+                        "fan \"auto\": this unit has no automatic fan (config auto_fan)".into(),
+                    );
+                }
                 // MyFan: ductbridge picks the speed (below, once the other
                 // fields of this request are in).
                 app.my_fan_selected = f == 5;
@@ -825,7 +838,7 @@ fn info_write(
         }
         touched = true;
     }
-    if app.my_fan_selected {
+    if offered.my_fan && app.my_fan_selected {
         let before = p[2];
         let (speed, why) = crate::features::my_fan_speed(v, app, auto_fan_ok, p);
         p[2] = speed;
@@ -912,6 +925,18 @@ fn activation_name(v: u8) -> Option<&'static str> {
         2 => Some("expired"),
         _ => None,
     }
+}
+
+/// `GET /ductbridge/capabilities` (open, for the companion app): what the
+/// system offers beyond what `getSystemData` shows. `autoFan`: the unit has
+/// its own automatic fan (config `auto_fan`, by default from the unit type),
+/// so fan "auto" is accepted. `autoFanRefused`: an older box refused it
+/// anyway, so the setting may be wrong.
+pub fn capabilities(st: &BusState) -> Value {
+    json!({
+        "autoFan": st.auto_fan_ok(),
+        "autoFanRefused": st.auto_fan_unsupported,
+    })
 }
 
 pub fn ack(request: &str, result: &Result<(), String>) -> Value {
@@ -1126,12 +1151,13 @@ pub(crate) mod tests {
         h.snapshot()
     }
 
-    const ALL_FEATURE_KEYS: [&str; 5] = [
+    const ALL_FEATURE_KEYS: [&str; 6] = [
         "climateControlModeEnabled",
         "myAutoModeEnabled",
         "myAutoCoolTargetTemp",
         "myAutoHeatTargetTemp",
         "quietNightModeEnabled",
+        "aaAutoFanModeEnabled",
     ];
 
     fn offering(o: &str) -> BusState {
@@ -1223,25 +1249,83 @@ pub(crate) mod tests {
         st3.app.my_fan_enabled = false;
         let p = plan(r#"{"ac1":{"info":{"fan":"autoAA"}}}"#, &st3);
         assert_eq!(p.writes[0].payload[2], 4);
-        st3.auto_fan_unsupported = true;
+        st3.offered.auto_fan = crate::features::AutoFan::Off;
         let p = plan(r#"{"ac1":{"info":{"fan":"autoAA"}}}"#, &st3);
-        assert_eq!(p.writes[0].payload[2], 3, "no auto fan: high");
+        assert_eq!(p.writes[0].payload[2], 1, "no auto fan: low");
+    }
+
+    #[test]
+    fn auto_fan_is_refused_when_the_unit_has_none() {
+        let mut st = state();
+        assert!(st.auto_fan_ok());
+        assert_eq!(
+            plan(r#"{"ac1":{"info":{"fan":"auto"}}}"#, &st).writes[0].payload[2],
+            4
+        );
+        st.offered.auto_fan = crate::features::AutoFan::Off;
+        let e = sa(&q(r#"{"ac1":{"info":{"fan":"auto"}}}"#), &st).unwrap_err();
+        assert!(e.contains("no automatic fan"), "{e}");
+        assert_eq!(capabilities(&st)["autoFan"], false);
+        st.offered.auto_fan = crate::features::AutoFan::On;
+        assert_eq!(capabilities(&st)["autoFan"], true);
+    }
+
+    #[test]
+    fn auto_fan_follows_the_reported_unit_type() {
+        let mut st = state();
+        let unit = st.unit.unwrap();
+        // Samsung DVM (0x19): listed as having one.
+        let mut r = st.registers[&(unit.0, unit.1, 0x05, 0)];
+        r.register = 0x02;
+        r.payload = [0x19, 0, 0, 0, 0, 0, 0];
+        st.registers.insert((unit.0, unit.1, 0x02, 0), r);
+        assert_eq!(st.unit_type(), Some(0x19));
+        assert!(st.auto_fan_ok());
+        // A type nobody has reported on: counts as having one.
+        st.registers
+            .get_mut(&(unit.0, unit.1, 0x02, 0))
+            .unwrap()
+            .payload[0] = 0x13;
+        assert!(st.auto_fan_ok());
+        // The config overrides the list.
+        st.offered.auto_fan = crate::features::AutoFan::Off;
+        assert!(!st.auto_fan_ok());
+        // `auto`: a refusal by the box stops it; `true` still overrides.
+        st.offered.auto_fan = crate::features::AutoFan::Auto;
+        st.auto_fan_unsupported = true;
+        assert!(!st.auto_fan_ok());
+        assert_eq!(capabilities(&st)["autoFan"], false);
+        assert_eq!(capabilities(&st)["autoFanRefused"], true);
+        let e = sa(&q(r#"{"ac1":{"info":{"fan":"auto"}}}"#), &st).unwrap_err();
+        assert!(e.contains("no automatic fan"), "{e}");
+        st.offered.auto_fan = crate::features::AutoFan::On;
+        assert!(st.auto_fan_ok());
     }
 
     #[test]
     fn each_feature_can_be_hidden_on_its_own() {
-        let cases: [(&str, &[&str]); 5] = [
-            ("climate_control, myauto, quiet_night", &[]),
-            ("climate_control, myauto", &["quietNightModeEnabled"]),
+        let cases: [(&str, &[&str]); 6] = [
+            ("climate_control, myauto, quiet_night, my_fan", &[]),
             (
-                "climate_control, quiet_night",
+                "climate_control, myauto, my_fan",
+                &["quietNightModeEnabled"],
+            ),
+            (
+                "climate_control, myauto, quiet_night",
+                &["aaAutoFanModeEnabled"],
+            ),
+            (
+                "climate_control, quiet_night, my_fan",
                 &[
                     "myAutoModeEnabled",
                     "myAutoCoolTargetTemp",
                     "myAutoHeatTargetTemp",
                 ],
             ),
-            ("myauto, quiet_night", &["climateControlModeEnabled"]),
+            (
+                "myauto, quiet_night, my_fan",
+                &["climateControlModeEnabled"],
+            ),
             ("", &ALL_FEATURE_KEYS),
         ];
         for (offered, hidden) in cases {
@@ -1259,6 +1343,7 @@ pub(crate) mod tests {
                 "climateControlModeIsRunning",
                 "myAutoModeIsRunning",
                 "quietNightModeIsRunning",
+                "myFanSpeedIsRunning",
             ] {
                 assert_eq!(ac[key], false, "{offered:?}: {key}");
             }
@@ -1302,6 +1387,27 @@ pub(crate) mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+
+        // MyFan not offered: no option, autoAA refused, the box's fan shown.
+        let mut st = offering("climate_control, myauto, quiet_night");
+        for json in [
+            r#"{"ac1":{"info":{"aaAutoFanModeEnabled":true}}}"#,
+            r#"{"ac1":{"info":{"fan":"autoAA"}}}"#,
+        ] {
+            let e = sa(&q(json), &st).unwrap_err();
+            assert!(e.contains("not offered"), "{json}: {e}");
+        }
+        st.app.my_fan_enabled = true;
+        st.app.my_fan_selected = true;
+        let d = sd(&st, &ApiInfo::default()).unwrap();
+        assert_ne!(d["aircons"]["ac1"]["info"]["fan"], "autoAA");
+        assert_eq!(d["aircons"]["ac1"]["info"]["myFanSpeedIsRunning"], false);
+        // A speed set while it was running is not overridden by MyFan.
+        let p = plan(r#"{"ac1":{"info":{"setTemp":22}}}"#, &st);
+        assert_eq!(
+            p.writes[0].payload[2],
+            st.registers[&(7, 0xabcde, 5, 0)].payload[2]
         );
     }
 

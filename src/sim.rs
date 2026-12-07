@@ -45,6 +45,9 @@ const HEARTBEAT: Duration = Duration::from_secs(30);
 const PAIR_EVERY: Duration = Duration::from_secs(20);
 /// The simulated wireless sensor waiting to be paired.
 pub const SIM_SENSOR: u32 = 0x01613d;
+/// Register 02 payload: unit type 0x13, activation status 0, dictionary
+/// firmware 19.62 (made-up values, aa_interop layout).
+pub const SIM_UNIT_INFO: [u8; 7] = [0x13, 0, 19, 62, 0, 0, 0];
 /// Room temperature the zones drift to when not conditioned.
 const AMBIENT: f32 = 26.0;
 
@@ -315,6 +318,9 @@ impl SimBox {
                 self.rec(0x04, [zone, min, max, 0, 0, 0, rssi])
             }
             0x05 => self.rec(0x05, self.status),
+            // Unit type 0x13, no activation code, dictionary firmware 19.62
+            // (placeholder values in the aa_interop register 02 layout).
+            0x02 => self.rec(0x02, SIM_UNIT_INFO),
             0x12 => {
                 let [_, a, b, c] = SIM_SENSOR.to_be_bytes();
                 self.rec(0x12, [a, b, c, 0x40, 0x0e, 0, 0]) // pair bit, rev 14
@@ -324,7 +330,11 @@ impl SimBox {
     }
 
     fn full_dump(&self) -> Vec<Record> {
-        let mut v = vec![self.record_for((0x01, 0)), self.record_for((0x05, 0))];
+        let mut v = vec![
+            self.record_for((0x01, 0)),
+            self.record_for((0x02, 0)),
+            self.record_for((0x05, 0)),
+        ];
         for z in 1..=self.zones.len() as u8 {
             v.push(self.record_for((0x03, z)));
             v.push(self.record_for((0x04, z)));
@@ -434,10 +444,9 @@ impl SimBox {
             }
         }
         if writes.is_empty() {
-            // Empty poll: report what changed, if anything.
-            if self.dirty.is_empty() {
-                return;
-            }
+            // Empty poll: report what changed; with nothing changed a real
+            // box still answers, with an empty `getCAN 1 ` (bus capture,
+            // `frame::tests`).
             let keys: Vec<Key> = std::mem::take(&mut self.dirty).into_iter().collect();
             out = keys.into_iter().map(|k| self.record_for(k)).collect();
         }
@@ -588,6 +597,7 @@ mod tests {
     use crate::api::{self, ApiInfo};
     use crate::bridge::{Bridge, TxMode};
     use crate::session::Phase;
+    use serde_json::json;
 
     /// Run the bridge against the simulated box for `secs` of simulated time.
     fn drive(b: &mut Bridge, sim: &mut SimBox, t: &mut Instant, secs: u64) {
@@ -618,6 +628,23 @@ mod tests {
         assert_eq!(d["aircons"]["ac1"]["zones"]["z01"]["type"], 1);
         assert_eq!(d["aircons"]["ac1"]["zones"]["z03"]["type"], 0);
         assert_eq!(d["aircons"]["ac1"]["info"]["freshAirStatus"], "off");
+        // Register 02 is in the dump, so the info block has it (#55).
+        let info = &d["aircons"]["ac1"]["info"];
+        assert_eq!(info["unitType"], SIM_UNIT_INFO[0]);
+        assert_eq!(info["activationCodeStatus"], "noCode");
+        assert_eq!(
+            (&info["dbFWRevMajor"], &info["dbFWRevMinor"]),
+            (&json!(SIM_UNIT_INFO[2]), &json!(SIM_UNIT_INFO[3]))
+        );
+    }
+
+    #[test]
+    fn an_empty_poll_with_nothing_changed_gets_an_empty_get_can() {
+        let mut t = Instant::now();
+        let mut sim = SimBox::new(t);
+        sim.on_tx(&encode("setCAN "), t);
+        t += Duration::from_millis(100);
+        assert_eq!(sim.poll(t), Some(encode("getCAN 1 ")));
     }
 
     #[test]

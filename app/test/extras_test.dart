@@ -30,6 +30,9 @@ Future<void> _openTile(WidgetTester tester, String title) async {
     200,
     scrollable: find.byType(Scrollable).last,
   );
+  // scrollUntilVisible can stop with the tile at the screen's very edge.
+  await tester.ensureVisible(tile);
+  await tester.pumpAndSettle();
   await tester.tap(tile);
   await tester.pumpAndSettle();
 }
@@ -71,7 +74,7 @@ void main() {
     final fake = await launch(tester, store: _store(login: _login));
     await _openSettings(tester);
     fake.offline = true;
-    await _openTile(tester, 'Smart fan tuning');
+    await _openTile(tester, 'Auto fan tuning');
     expect(find.text('Cannot reach ductbridge'), findsOneWidget);
     expect(find.text('Log in'), findsNothing);
     fake.offline = false;
@@ -114,7 +117,7 @@ void main() {
   testWidgets('tuning: the form is locked while saving', (tester) async {
     final fake = await launch(tester, store: _store(login: _login));
     await _openSettings(tester);
-    await _openTile(tester, 'Smart fan tuning');
+    await _openTile(tester, 'Auto fan tuning');
     await tester.tap(find.byTooltip('More').first);
     await tester.pump();
     expect(find.text('1.1 °'), findsOneWidget);
@@ -357,7 +360,7 @@ void main() {
     final fake = await launch(tester, store: _store(login: _login));
     (fake.settings['myFan'] as Map)['band'] = 2.5;
     await _openSettings(tester);
-    await _openTile(tester, 'Smart fan tuning');
+    await _openTile(tester, 'Auto fan tuning');
     expect(find.text('2.5 °'), findsOneWidget);
     await tester.tap(find.byTooltip('More').first);
     await tester.pumpAndSettle();

@@ -5,6 +5,7 @@ import '../state/admin.dart';
 import '../state/controller.dart';
 import '../state/store.dart';
 import 'admin_widgets.dart';
+import 'auto_screen.dart';
 import 'dampers_screen.dart';
 import 'sensors_screen.dart';
 import 'status_screen.dart';
@@ -129,6 +130,17 @@ class SettingsScreen extends StatelessWidget {
                   onTap: () =>
                       open(SensorsScreen(controller: controller, admin: admin)),
                 ),
+                ListTile(
+                  leading: const Icon(Icons.autorenew),
+                  title: const Text('Auto mode and fan'),
+                  subtitle: Text(
+                    'Auto mode: ${info.myAuto == true ? 'room sensors' : 'unit decides'}'
+                    ' · fan: ${info.smartFanEnabled == true ? 'room sensors' : 'unit decides'}',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () =>
+                      open(AutoScreen(controller: controller, admin: admin)),
+                ),
                 _Header('ductbridge settings'),
                 if (info.quietNight != null)
                   ListTile(
@@ -142,7 +154,7 @@ class SettingsScreen extends StatelessWidget {
                   ),
                 ListTile(
                   leading: const Icon(Icons.air),
-                  title: const Text('Smart fan tuning'),
+                  title: const Text('Auto fan tuning'),
                   subtitle: const Text('How the speed is picked'),
                   trailing: _lock(admin),
                   onTap: () => open(SmartFanScreen(admin: admin)),

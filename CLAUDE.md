@@ -219,7 +219,10 @@ PyPI client. Behaviour worth knowing:
   over current register values; all-or-nothing; unsupported fields
   (lights, things) are rejected with
   `{"ack":false,"reason":…}`.
-  Reply is always HTTP 200 with `ack`. Filter: `filterCleanStatus` is reported from
+  Reply is always HTTP 200 with `ack`. Known tablet endpoints that are not
+  supported (`setLights`, `setThings`, `setZoneSensor`, `setSnapShot`,
+  `setClock`, `setZoneTimer`, `setSystemData`) answer the same way, 200
+  `ack:false` with a reason (logged at info); other unknown paths 404. Filter: `filterCleanStatus` is reported from
   the box's flag (register 01 byte 6; legacy `filterCleanWarning`), so
   apps show the box's filter warning. `filterCleanStatus: 0` resets it
   (untested on hardware; logged "unverified"): register boxes get register
@@ -276,11 +279,16 @@ night does not start, a running one waits, and the daemon warns once. The
 service deliberately does not wait for time sync at startup (aircon
 control must not depend on the internet).
 
-- Offered features (config `features`, default all three:
-  `climate_control`, `myauto`, `quiet_night`; `Offered`, in
-  `BusState::offered`). Some original tablets do not offer all three (quiet
+- Offered features (config `features`, default all four:
+  `climate_control`, `myauto`, `quiet_night`, `my_fan`; `Offered`, in
+  `BusState::offered`). Some original tablets do not offer all four (quiet
   night is the app's MySleep$aver), and HA only creates controls for the
-  `*Enabled` keys it sees. A feature not offered: its settings keys are left
+  `*Enabled` keys it sees. MyFan was always offered before 0.13, so an
+  older config listing `features` hides it until `my_fan` is added. MyFan
+  not offered: `aaAutoFanModeEnabled` left out, `myFanSpeedIsRunning`
+  false, the box's fan reported, `autoAA` refused (scenes leave it out);
+  one that was running is replaced by auto fan (or low) and unselected
+  (`features::fan_fallback`). A feature not offered: its settings keys are left
   out of `getSystemData` (`*IsRunning` stays), `setAircon` refuses them and
   mode "myauto" (`ack:false`), and the planner sees it as off
   (`Offered::effective`; a running quiet night ends and restores), but its
@@ -307,13 +315,22 @@ control must not depend on the internet).
   cool m−set, heat set−m, auto |m−set|); average over all zones → low ≤ 50,
   medium ≤ 75, else high, 5-point hysteresis; worst open sensor zone floor
   ≥ 1.5 °C → high, ≥ 0.5 °C → medium (0.2 °C hysteresis). Dry → low; quiet
-  night running → low; switched off but selected → auto, or high when the
+  night running → low; switched off but selected → auto, or low when the
   box has no auto fan. Recomputed in `features::evaluate` (30 s and on
   state changes) and at once in `setAircon`, merged into the same status
   write as MyAuto/climate control, sent only on change; logged at debug.
-  No constant-zone top-up. Auto fan: config `auto_fan` = `auto` (default;
-  until the box refuses `fanSpeed=4` → `BusState::auto_fan_unsupported`) /
-  `true` / `false`. The old `myfan` key is accepted and ignored (warning).
+  No constant-zone top-up. Auto fan (`BusState::auto_fan_ok`): config
+  `auto_fan` = `auto` (default: by the unit type the box reports,
+  `features::unit_has_auto_fan`, only types observed on a real system,
+  so far 0x19 Samsung DVM = yes; unlisted or unreported = yes) / `true` /
+  `false`. Without one: `setAircon` fan "auto" refused, scenes leave it
+  out, a fan reported on auto is set to low (`fan_fallback`), MyFan
+  switched off uses low. A legacy box refusing `fanSpeed=4` sets
+  `BusState::auto_fan_unsupported` (warned: check `auto_fan`); with `auto`
+  that counts as no auto fan until restart (`true` still overrides), and is reported by
+  the open `GET /ductbridge/capabilities` (`autoFan`, `autoFanRefused`;
+  no login, for the companion app). The old `myfan` key is accepted and
+  ignored (warning).
 - Scenes (`AppState::scenes`, `src/scenes.rs`). The official app uses
   `GET /setLightScene?json={scene}` and `/runLightScene?json={scene}` (only
   the object's `id` is used) for scenes, aircon-only ones included;
@@ -554,8 +571,9 @@ client writes carried over). The session then goes Steady and:
 
 `ductbridge --simulate` runs the daemon (active mode) against `sim::SimLink`
 instead of the serial port: unit 07:abcde, 4 zones (1–2 with sensors),
-fresh air fitted. It answers getSystemData/flushes/writes like a CB,
-reports changes in reply to empty polls, re-reports status every 30 s
+fresh air fitted, register 02 (`SIM_UNIT_INFO`, made-up values) in its dump. It answers getSystemData/flushes/writes like a CB,
+reports changes in reply to empty polls (an empty `getCAN 1 ` when nothing
+changed, as a real box does), re-reports status every 30 s
 (keeps the unit online) and drifts sensor temperatures towards the setpoint
 while cooling/heating. For trying the phone app / HA without hardware.
 `--simulate-legacy` (config `simulate = legacy`) runs the same system as an
@@ -663,7 +681,13 @@ a non-JSON redirect/401/403 through Cloudflare is `AccessDeniedException`; `/duc
 ductbridge 401 is told apart from Cloudflare's by its JSON body
 (`LoginRequiredException`). Settings screens: login, system name, Status
 (getSystemData + `/ductbridge/status`), Sensors (getSystemData +
-`/ductbridge/diagnostics`), Quiet night and Smart fan tuning
+`/ductbridge/diagnostics`), Auto mode and fan (`ui/auto_screen.dart`:
+the official app's MyAuto/MyFan options through `setAircon`; the main
+screen has one Auto mode and one Auto fan, which send `myauto`/`autoAA`
+when those are on, else `auto`; no fan Auto when
+`/ductbridge/capabilities` (fetched once each time ductbridge is reached
+again; absent on older versions = all offered) says `autoFan: false` and
+MyFan is off; `autoFanRefused` shows a warning), Quiet night and Auto fan tuning
 (`/ductbridge/settings`/`setSettings`), Zone balancing
 (`/ductbridge/setDampers`, needs ductbridge 0.12). Scenes and Events screens (app
 bar) add, edit and delete them (`ui/scenes_screen.dart`,

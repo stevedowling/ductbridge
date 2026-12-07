@@ -268,7 +268,9 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     final paths = [
       for (final r in fake.requests)
-        if (r.url.path != '/getSystemData') r.url.path,
+        if (r.url.path != '/getSystemData' &&
+            r.url.path != '/ductbridge/capabilities')
+          r.url.path,
     ];
     expect(paths, ['/setAircon', '/runScene']);
     c.dispose();
@@ -327,7 +329,7 @@ void main() {
     info['myAutoModeEnabled'] = true;
     await launch(tester, fake: fake, size: const Size(1280, 800));
     expect(find.byTooltip('Zone 1: warmer'), findsNothing);
-    expect(find.textContaining('smart auto'), findsNWidgets(2));
+    expect(find.textContaining('· auto'), findsNWidgets(2));
     await close(tester);
   });
 

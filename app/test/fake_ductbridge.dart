@@ -40,6 +40,13 @@ class FakeDuctbridge extends http.BaseClient {
   final systemNames = <String>[];
   final damperRequests = <Map<String, String>>[];
 
+  /// `/ductbridge/capabilities` (open, no login); null answers 404, as
+  /// ductbridge before 0.13 does.
+  Map<String, Object?>? capabilities = {
+    'autoFan': true,
+    'autoFanRefused': false,
+  };
+
   /// `/ductbridge/settings` as ductbridge reports them.
   Map<String, Object?> settings = {
     'mySleepSaver': <String, Object?>{
@@ -206,6 +213,10 @@ class FakeDuctbridge extends http.BaseClient {
       }
       sessions.add('s$logins');
       return (200, {'ack': true});
+    }
+    if (path == '/ductbridge/capabilities') {
+      final c = capabilities;
+      return c == null ? (404, {'ack': false}) : (200, c);
     }
     if (path == '/ductbridge/logout') {
       final c = r.headers['Cookie'] ?? '';

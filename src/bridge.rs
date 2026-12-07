@@ -192,14 +192,28 @@ fn reflects(write: &Record, read: &Record) -> bool {
 }
 
 impl BusState {
-    /// May the unit's automatic fan be used? Config `auto_fan`; `auto`
-    /// until the box refuses it.
+    /// Does the unit have its own automatic fan? Config `auto_fan`; `auto`
+    /// goes by the unit type the box reports (register 02), and counts a
+    /// type not in the list, or no report yet, as having one, until the box
+    /// refuses auto fan.
     pub fn auto_fan_ok(&self) -> bool {
         match self.offered.auto_fan {
             crate::features::AutoFan::On => true,
             crate::features::AutoFan::Off => false,
-            crate::features::AutoFan::Auto => !self.auto_fan_unsupported,
+            crate::features::AutoFan::Auto => {
+                !self.auto_fan_unsupported
+                    && self
+                        .unit_type()
+                        .and_then(crate::features::unit_has_auto_fan)
+                        .unwrap_or(true)
+            }
         }
+    }
+
+    /// The unit type (register 02 byte 0) the primary unit reported.
+    pub fn unit_type(&self) -> Option<u8> {
+        let (t, u) = self.unit?;
+        Some(self.registers.get(&(t, u, 0x02, 0))?.payload[0])
     }
 
     /// Desired value of a register: a fresh pending write, else the last
@@ -884,7 +898,7 @@ impl Bridge {
                     if !st.auto_fan_unsupported {
                         st.auto_fan_unsupported = true;
                         log_warn!(
-                            "the control box refused auto fan: high is used instead (config auto_fan)"
+                            "the control box refused auto fan: not used until restart; if the unit has none, set auto_fan = false in the config"
                         );
                     }
                 }

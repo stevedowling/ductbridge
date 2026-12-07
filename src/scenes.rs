@@ -162,7 +162,7 @@ fn snapshot(st: &BusState) -> Option<Value> {
     let mut info = serde_json::json!({
         "state": if s.on { "on" } else { "off" },
         "mode": mode,
-        "fan": if st.app.my_fan_selected {
+        "fan": if st.offered.my_fan && st.app.my_fan_selected {
             "autoAA"
         } else {
             crate::api::FAN_NAMES[s.fan as usize]
@@ -477,6 +477,14 @@ fn scene_request(st: &BusState, scene: &Value) -> Result<(Value, Vec<String>), S
             let Some(v) = i.get(k) else { continue };
             match k {
                 "freshAirStatus" if v == "none" => continue,
+                "fan" if v == "autoAA" && !st.offered.my_fan => {
+                    skipped.push("fan autoAA (MyFan not offered)".into());
+                    continue;
+                }
+                "fan" if v == "auto" && !st.auto_fan_ok() => {
+                    skipped.push("fan auto (no automatic fan)".into());
+                    continue;
+                }
                 "myZone" => {
                     let n = v.as_u64().unwrap_or(0) as u8;
                     if n > 0 && zone_info(st, n) != Some(true) {

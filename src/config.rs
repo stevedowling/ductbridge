@@ -16,8 +16,8 @@
 //! my_app_rev = "15.1548"  # tablet app revision reported to apps
 //! aa_service_rev = "14.118"
 //! zone_names = "Living, Kitchen, Bed 1"   # zone 1 first, comma-separated
-//! features = "climate_control, myauto, quiet_night"  # offered to apps; "" for none
-//! auto_fan = "auto"         # unit's auto fan: auto (until refused), true, false
+//! features = "climate_control, myauto, quiet_night, my_fan"  # offered to apps; "" for none
+//! auto_fan = "auto"         # unit has its own auto fan: auto (by unit type), true, false
 //! web_auth = "on"           # web app login; "off" = no password (not recommended)
 //! web_auth_file = "/var/lib/ductbridge/web_auth.json"
 //! ```
@@ -422,7 +422,7 @@ mod tests {
         let f = |_: &Path| Ok("features = \"myauto , climate_control\"".to_string());
         let o = run("", f).unwrap().features;
         assert!(o.climate_control && o.my_auto && !o.quiet_night);
-        assert_eq!(o.hidden(), ["quiet_night"]);
+        assert_eq!(o.hidden(), ["quiet_night", "my_fan"]);
         let f = |_: &Path| Ok("features = \"\"".to_string());
         assert_eq!(run("", f).unwrap().features.hidden(), Offered::NAMES);
         let bad = |_: &Path| Ok("features = \"myauto, sleep\"".to_string());

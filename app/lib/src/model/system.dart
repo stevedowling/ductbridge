@@ -580,3 +580,28 @@ void _deepMerge(Map<String, Object?> into, Map<String, Object?> patch) {
     }
   }
 }
+
+/// What ductbridge says the system offers beyond `getSystemData`
+/// (`GET /ductbridge/capabilities`, ductbridge 0.13). Older versions do not
+/// answer it: [unknown] then keeps everything offered, as before.
+class Capabilities {
+  const Capabilities({required this.autoFan, required this.autoFanRefused});
+
+  /// Before ductbridge answers (or when it cannot): as before 0.13.
+  static const unknown = Capabilities(autoFan: true, autoFanRefused: false);
+
+  /// The unit has its own automatic fan, so fan "auto" can be chosen.
+  final bool autoFan;
+
+  /// The control box refused the automatic fan although ductbridge's
+  /// `auto_fan` setting says the unit has one.
+  final bool autoFanRefused;
+
+  static Capabilities parse(Object? json) {
+    if (json is! Map) return unknown;
+    return Capabilities(
+      autoFan: json['autoFan'] != false,
+      autoFanRefused: json['autoFanRefused'] == true,
+    );
+  }
+}

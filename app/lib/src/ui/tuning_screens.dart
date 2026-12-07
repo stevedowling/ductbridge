@@ -420,7 +420,7 @@ const smartFanDefaults = <String, Object?>{
   'worstMedium': 0.5,
 };
 
-/// Settings → Smart fan tuning (MyFan): how ductbridge picks the speed.
+/// Settings → Auto fan tuning (room-sensor fan, MyFan): how ductbridge picks the speed.
 class SmartFanScreen extends StatefulWidget {
   const SmartFanScreen({super.key, required this.admin});
 
@@ -436,7 +436,7 @@ class _SmartFanState extends _SectionState<SmartFanScreen> {
   @override
   String get section => 'myFan';
   @override
-  String get title => 'Smart fan tuning';
+  String get title => 'Auto fan tuning';
 
   NumberStepper _n(
     String key,
@@ -465,9 +465,9 @@ class _SmartFanState extends _SectionState<SmartFanScreen> {
         const Padding(
           padding: EdgeInsets.all(16),
           child: Text(
-            'Smart fan averages how much air each open room wants and picks '
-            'low, medium or high. A room far from its setpoint forces a '
-            'higher speed.',
+            'With Auto fan set to room sensors, ductbridge averages how much '
+            'air each open room wants and picks low, medium or high. A room '
+            'far from its setpoint forces a higher speed.',
           ),
         ),
         _n(

@@ -181,8 +181,8 @@ const _fans = {
   'low': 'Low',
   'medium': 'Medium',
   'high': 'High',
-  'auto': 'Auto',
-  'autoAA': 'Smart',
+  'auto': 'Auto (unit decides)',
+  'autoAA': 'Auto (room sensors)',
 };
 
 /// Edits aircon settings as scenes and events store them (`aircons.ac1`:

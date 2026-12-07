@@ -47,21 +47,24 @@ fn wire(t: f32) -> u8 {
 /// Tablet-side features offered to apps (config `features`). A feature not
 /// offered is hidden from `getSystemData`, refused in `setAircon` and never
 /// run, whatever the state file says; its saved setting is kept, so offering
-/// it again restores it. Some original tablets do not offer all three, and
+/// it again restores it. Some original tablets do not offer all four, and
 /// Home Assistant only creates their controls when they are reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Offered {
     pub climate_control: bool,
     pub my_auto: bool,
     pub quiet_night: bool,
+    /// MyFan (fan "autoAA", ductbridge's room-sensor fan speed).
+    pub my_fan: bool,
     /// Whether the unit's own automatic fan ("auto") may be used, e.g. by
     /// MyFan while it is switched off. Config `auto_fan`.
     pub auto_fan: AutoFan,
 }
 
 /// Config `auto_fan`. Boxes do not report whether their unit has an
-/// automatic fan, so `Auto` uses it until the box refuses it (then "high");
-/// see [`BusState::auto_fan_ok`].
+/// automatic fan, so `Auto` goes by the unit type the box reports
+/// ([`unit_has_auto_fan`]; a type not listed counts as having one); `On`
+/// and `Off` override it. See [`BusState::auto_fan_ok`].
 ///
 /// [`BusState::auto_fan_ok`]: crate::bridge::BusState::auto_fan_ok
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -78,14 +81,27 @@ impl Default for Offered {
             climate_control: true,
             my_auto: true,
             quiet_night: true,
+            my_fan: true,
             auto_fan: AutoFan::Auto,
         }
     }
 }
 
+/// Whether a unit type (register 02 byte 0; legacy
+/// `zoneStationHasUnitControl`) is known to have its own automatic fan.
+/// `None` for types nobody has reported on yet. Unit type names: aa_interop
+/// `spec/06-enums.md` 6.10. Add a type only from an observed system.
+pub fn unit_has_auto_fan(unit_type: u8) -> Option<bool> {
+    match unit_type {
+        // Samsung DVM: auto fan applied on a real system (legacy box).
+        0x19 => Some(true),
+        _ => None,
+    }
+}
+
 impl Offered {
     /// Config names, in display order.
-    pub const NAMES: [&'static str; 3] = ["climate_control", "myauto", "quiet_night"];
+    pub const NAMES: [&'static str; 4] = ["climate_control", "myauto", "quiet_night", "my_fan"];
 
     /// Parse a comma-separated list of [`Offered::NAMES`]; empty offers none.
     pub fn parse(s: &str) -> Result<Self, String> {
@@ -93,6 +109,7 @@ impl Offered {
             climate_control: false,
             my_auto: false,
             quiet_night: false,
+            my_fan: false,
             auto_fan: AutoFan::Auto,
         };
         for name in s.split(',').map(str::trim).filter(|n| !n.is_empty()) {
@@ -100,9 +117,10 @@ impl Offered {
                 "climate_control" => o.climate_control = true,
                 "myauto" => o.my_auto = true,
                 "quiet_night" => o.quiet_night = true,
+                "my_fan" => o.my_fan = true,
                 _ => {
                     return Err(format!(
-                        "feature {name:?} (climate_control, myauto, quiet_night)"
+                        "feature {name:?} (climate_control, myauto, quiet_night, my_fan)"
                     ))
                 }
             }
@@ -112,7 +130,12 @@ impl Offered {
 
     /// Names of the features not offered.
     pub fn hidden(self) -> Vec<&'static str> {
-        let on = [self.climate_control, self.my_auto, self.quiet_night];
+        let on = [
+            self.climate_control,
+            self.my_auto,
+            self.quiet_night,
+            self.my_fan,
+        ];
         Self::NAMES
             .iter()
             .zip(on)
@@ -135,6 +158,10 @@ impl Offered {
         if !self.quiet_night {
             a.quiet_night_enabled = false;
         }
+        if !self.my_fan {
+            a.my_fan_enabled = false;
+            a.my_fan_selected = false;
+        }
         a
     }
 
@@ -149,6 +176,12 @@ impl Offered {
         }
         if !self.quiet_night {
             app.quiet_night_enabled = saved.quiet_night_enabled;
+        }
+        if !self.my_fan {
+            app.my_fan_enabled = saved.my_fan_enabled;
+            // A MyFan that was running when it was hidden has been replaced
+            // by a fixed speed (see `evaluate`); it does not come back.
+            app.my_fan_selected = false;
         }
     }
 }
@@ -302,6 +335,7 @@ pub fn evaluate(st: &BusState, now: Instant, local: Option<Local>) -> Plan {
     // MyFan follows whatever the other features decided (same status write).
     if app.quiet_night_transition.is_none() {
         my_fan(&v, &app, st.auto_fan_ok(), &mut plan);
+        fan_fallback(&v, st, &app, &mut plan);
     }
     st.offered.restore_hidden(&mut app, &st.app);
     if app != st.app {
@@ -835,7 +869,7 @@ const MODE_DRY: u8 = 5;
 /// open sensor zone sets a floor: ≥ `worst_high` °C off → high, ≥
 /// `worst_medium` → medium. Dry mode → low; quiet night running → low.
 /// Switched off (`aaAutoFanModeEnabled` false) → the unit's auto fan, or
-/// high where the box has none.
+/// low where the unit has none (config `auto_fan`).
 /// `p` is the status payload the speed is for (it may carry a mode another
 /// feature is just switching to).
 pub(crate) fn my_fan_speed(
@@ -848,7 +882,7 @@ pub(crate) fn my_fan_speed(
         return if auto_fan_ok {
             (FAN_AUTO, "MyFan switched off: auto".into())
         } else {
-            (FAN_HIGH, "MyFan switched off, no auto fan: high".into())
+            (FAN_LOW, "MyFan switched off, no auto fan: low".into())
         };
     }
     if app.quiet_night_running {
@@ -934,6 +968,52 @@ pub(crate) fn my_fan_speed(
             parts.join(" ")
         ),
     )
+}
+
+/// Replace a fan setting that is no longer available: a MyFan that was
+/// running when `my_fan` was taken out of `features` becomes the unit's
+/// auto fan (or low), and the unit's auto fan becomes low when the unit has
+/// none (config `auto_fan`). `app` is the effective state (MyFan off when
+/// hidden).
+fn fan_fallback(v: &View, st: &BusState, app: &AppState, plan: &mut Plan) {
+    if app.my_fan_selected {
+        return;
+    }
+    let auto_ok = st.auto_fan_ok();
+    let existing = plan
+        .writes
+        .iter()
+        .position(|r| r.register == SystemStatus::REG);
+    let Some(p) = existing
+        .map(|i| plan.writes[i].payload)
+        .or_else(|| desired_status(v))
+    else {
+        return;
+    };
+    let (speed, why) = if st.app.my_fan_selected && !st.offered.my_fan {
+        if auto_ok {
+            (FAN_AUTO, "MyFan is not offered (config features): auto fan")
+        } else {
+            (
+                FAN_LOW,
+                "MyFan is not offered (config features), no auto fan: low",
+            )
+        }
+    } else if p[2] == FAN_AUTO && !auto_ok {
+        (FAN_LOW, "the unit has no auto fan (config auto_fan): low")
+    } else {
+        return;
+    };
+    if p[2] == speed {
+        return;
+    }
+    let mut s = p;
+    s[2] = speed;
+    match existing {
+        Some(i) => plan.writes[i].payload = s,
+        None => plan.writes.push(write(v.unit, SystemStatus::REG, s)),
+    }
+    plan.log.push(why.into());
 }
 
 /// While MyFan is selected and the unit is on, keep the fan at the speed
@@ -1694,13 +1774,38 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_fan_settings_fall_back() {
+        let zones = eight([true; 8], [24.0; 8]);
+        // The unit is on auto fan, but has none (config): low.
+        let auto = sf(true, MODE_COOL, FAN_AUTO, 24.0, 0);
+        let mut st = bus(&auto, &zones, AppState::default());
+        assert!(status_write(&evaluate(&st, Instant::now(), at(NOON))).is_none());
+        st.offered.auto_fan = AutoFan::Off;
+        let p = evaluate(&st, Instant::now(), at(NOON));
+        assert_eq!(status_write(&p).map(|p| p[2]), Some(FAN_LOW));
+        // MyFan was running when it was taken out of features: the unit's
+        // auto fan (or low), and it is no longer selected.
+        let medium = sf(true, MODE_COOL, FAN_MEDIUM, 24.0, 0);
+        let mut st = bus(&medium, &zones, myfan());
+        st.offered.my_fan = false;
+        let p = evaluate(&st, Instant::now(), at(NOON));
+        assert_eq!(status_write(&p).map(|p| p[2]), Some(FAN_AUTO));
+        let app = p.app.unwrap();
+        assert!(!app.my_fan_selected && app.my_fan_enabled);
+        st.offered.auto_fan = AutoFan::Off;
+        let p = evaluate(&st, Instant::now(), at(NOON));
+        assert_eq!(status_write(&p).map(|p| p[2]), Some(FAN_LOW));
+    }
+
+    #[test]
     fn offered_parses_and_names_hidden_features() {
         assert_eq!(
-            Offered::parse("climate_control,myauto,quiet_night"),
+            Offered::parse("climate_control,myauto,quiet_night,my_fan"),
             Ok(Offered::default())
         );
         let o = Offered::parse(" quiet_night ,, ").unwrap();
-        assert_eq!(o.hidden(), ["climate_control", "myauto"]);
+        assert_eq!(o.hidden(), ["climate_control", "myauto", "my_fan"]);
+        assert!(Offered::parse("myfan").is_err());
         assert!(Offered::parse("MyAuto").is_err());
         assert!(Offered::default().hidden().is_empty());
     }
@@ -2128,7 +2233,7 @@ mod tests {
             [1, MODE_VENT, FAN_HIGH, 50, 0, 1, 0],
         );
         assert_eq!(speed, FAN_LOW);
-        // Switched off but selected: auto, or high without an auto fan.
+        // Switched off but selected: auto, or low without an auto fan.
         let off = AppState {
             my_fan_enabled: false,
             ..myfan()
@@ -2138,11 +2243,20 @@ mod tests {
             fan_for(&cool_low, &eight(all, [29.0; 8]), off.clone()),
             Some(FAN_AUTO)
         );
-        let mut st = bus(&cool_low, &eight(all, [29.0; 8]), off);
+        let cool_high = sf(true, MODE_COOL, FAN_HIGH, 25.0, 0);
+        let mut st = bus(&cool_high, &eight(all, [29.0; 8]), off);
+        st.offered.auto_fan = AutoFan::Off;
+        assert_eq!(
+            status_write(&evaluate(&st, Instant::now(), at(NOON))).map(|p| p[2]),
+            Some(FAN_LOW)
+        );
+        // Same once the box has refused auto fan (config `auto`): no more
+        // auto fan requests.
+        st.offered.auto_fan = AutoFan::Auto;
         st.auto_fan_unsupported = true;
         assert_eq!(
             status_write(&evaluate(&st, Instant::now(), at(NOON))).map(|p| p[2]),
-            Some(FAN_HIGH)
+            Some(FAN_LOW)
         );
         // Not selected, or unit off: MyFan does nothing.
         let not_sel = AppState {

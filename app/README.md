@@ -11,14 +11,17 @@ older versions.
 
 ## What it does
 
-- Power, mode (cool, heat, fan, dry, auto, and smart auto where ductbridge
-  offers it), fan speed and the setpoint, in 0.5 ° steps from 16 to 32 °C.
+- Power, mode (cool, heat, fan, dry, auto), fan speed (low, medium, high,
+  auto) and the setpoint, in 0.5 ° steps from 16 to 32 °C. There is one
+  Auto for the mode and one for the fan; Settings → Auto mode and fan
+  chooses what each does (see below).
 - Zones: open and close; setpoint for zones with a sensor, damper percent for
   the rest; choose which room's sensor the unit follows (the star). Long-press
   a zone to rename it.
 - Timers to turn the unit on or off later.
 - Comfort features ductbridge offers on the system: climate control, quiet
-  night, smart fan, fresh air. Features ductbridge does not report are hidden.
+  night, fresh air, each with a line saying what it does. Features
+  ductbridge does not report are hidden.
 - Scenes: runs the scenes saved on ductbridge, and undoes the last one. The
   Scenes screen (app bar) adds, edits and deletes them: aircon and zone
   settings (each "No change" or a value), and a schedule (days, start time,
@@ -36,6 +39,17 @@ older versions.
     login is set up yet, set one up in the web app first; with
     `web_auth = off` nothing is asked.
   - **System name** (`setAircon` `system.name`).
+  - **Auto mode and fan** (no login needed): Auto mode is either the unit's
+    own auto or room sensors (MyAuto, with its cool and heat targets); Auto
+    fan is either the unit's own auto fan or room sensors (MyFan). These are
+    the official app's MyAuto and MyFan options (`myAutoModeEnabled`,
+    `aaAutoFanModeEnabled`), so a change shows there and in Home Assistant
+    too. Switching while on Auto changes the running mode or fan at once.
+    When ductbridge (0.13 or later, `GET /ductbridge/capabilities`, asked
+    once per connection) says the unit has no automatic fan, "unit decides"
+    is greyed out and the main screen shows no fan Auto unless MyFan is on;
+    if the box refused the automatic fan, a warning points at `auto_fan`.
+    MyFan left out of ductbridge's `features` hides its choice.
   - **Status**: control box firmware, unit type, activation (a warning when
     an activation code is set), wireless System ID, zones, constant zones,
     error code; with the login also ductbridge's version, the transport
@@ -46,7 +60,7 @@ older versions.
   - **Quiet night** (MySleep\$aver): window, night mode (fan only or low
     fan), cool enough, too warm, minimum minutes between switches, and per
     room: ignore, or its own margins.
-  - **Smart fan tuning** (MyFan): the speed thresholds, with reset to
+  - **Auto fan tuning** (MyFan): the speed thresholds, with reset to
     defaults.
   - **Zone balancing**: each zone's damper limits (min/max, 5 % steps), an
     installer setting. A constant zone's maximum can only be raised. The
