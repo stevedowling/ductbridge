@@ -29,10 +29,10 @@ class ZoneCard extends StatelessWidget {
   final bool isMyZone;
 
   /// Whether the user may pick a zone to drive the unit (cool/heat modes,
-  /// not under Smart auto).
+  /// not under room-sensor auto).
   final bool canBeMyZone;
 
-  /// Smart auto sets every sensor zone to its shared targets, so a zone's
+  /// Room-sensor auto (MyAuto) sets every sensor zone to its shared targets, so a zone's
   /// own setpoint cannot be changed then.
   final bool smartAuto;
 
@@ -126,7 +126,7 @@ class ZoneCard extends StatelessWidget {
                         height: 40,
                         child: Center(
                           child: Text(
-                            'Set ${formatTemp(z.setTemp)} · smart auto',
+                            'Set ${formatTemp(z.setTemp)} · auto',
                             style: text.labelLarge,
                             overflow: TextOverflow.ellipsis,
                           ),

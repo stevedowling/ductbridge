@@ -40,17 +40,14 @@ class ModeSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final modes = [
-      Mode.cool,
-      Mode.heat,
-      Mode.vent,
-      Mode.dry,
-      Mode.auto,
-      if (info.myAuto != null) Mode.myAuto,
-    ];
+    // One Auto: the unit's own, or ductbridge's room-sensor auto (MyAuto)
+    // when that is switched on in Settings → Auto mode and fan.
+    final auto = autoModeFor(info);
+    final modes = [Mode.cool, Mode.heat, Mode.vent, Mode.dry, auto];
+    final mode = info.mode;
     return _Choice<Mode>(
       values: modes,
-      selected: info.mode,
+      selected: mode == Mode.auto || mode == Mode.myAuto ? auto : mode,
       label: modeLabel,
       icon: modeIcon,
       onSelected: controller.setMode,
@@ -66,16 +63,14 @@ class FanSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fans = [
-      Fan.low,
-      Fan.medium,
-      Fan.high,
-      Fan.auto,
-      if (info.smartFanEnabled == true || info.fan == Fan.smart) Fan.smart,
-    ];
+    // One Auto: the unit's own, or ductbridge's room-sensor fan (MyFan)
+    // when that is switched on in Settings → Auto mode and fan.
+    final auto = autoFanFor(info);
+    final fans = [Fan.low, Fan.medium, Fan.high, auto];
+    final fan = info.fan;
     return _Choice<Fan>(
       values: fans,
-      selected: info.fan,
+      selected: fan == Fan.auto || fan == Fan.smart ? auto : fan,
       label: fanLabel,
       onSelected: controller.setFan,
     );
@@ -257,7 +252,8 @@ class AlertCards extends StatelessWidget {
 }
 
 /// Switches for ductbridge's comfort features and fresh air. Only
-/// features ductbridge offers on this system are shown.
+/// features ductbridge offers on this system are shown. Room-sensor auto
+/// mode and fan are chosen in Settings → Auto mode and fan instead.
 class FeatureList extends StatelessWidget {
   const FeatureList({super.key, required this.controller, required this.info});
 
@@ -278,7 +274,10 @@ class FeatureList extends StatelessWidget {
         SwitchListTile(
           secondary: const Icon(Icons.thermostat_auto_outlined),
           title: const Text('Climate control'),
-          subtitle: const Text('Follow the room furthest from its setting'),
+          subtitle: const Text(
+            'While heating or cooling, the main temperature follows the '
+            'room furthest from its setting (it becomes MyZone).',
+          ),
           value: info.climateControl!,
           onChanged: controller.setClimateControl,
         ),
@@ -289,18 +288,14 @@ class FeatureList extends StatelessWidget {
           subtitle: Text(
             info.quietNightRunning
                 ? 'Running now'
-                : 'Eases off overnight once rooms are cool',
+                : 'Overnight, once every room is cool enough, stops cooling '
+                      'and runs just the fan (or low fan: see Settings), which '
+                      'is quieter and saves power. Humidity can rise. Cooling '
+                      'comes back if a room gets too warm; your settings '
+                      'return in the morning.',
           ),
           value: info.quietNight!,
           onChanged: controller.setQuietNight,
-        ),
-      if (info.smartFanEnabled != null)
-        SwitchListTile(
-          secondary: const Icon(Icons.wind_power_outlined),
-          title: const Text('Smart fan'),
-          subtitle: const Text('Picks the fan speed from the rooms'),
-          value: info.smartFanEnabled!,
-          onChanged: controller.setSmartFanEnabled,
         ),
     ];
     if (tiles.isEmpty) return const SizedBox.shrink();
@@ -346,3 +341,13 @@ class SceneChips extends StatelessWidget {
     );
   }
 }
+
+/// The main screen's single Auto mode: ductbridge's room-sensor auto
+/// (MyAuto) when it is switched on, else the unit's own.
+Mode autoModeFor(AirconInfo info) =>
+    info.myAuto == true ? Mode.myAuto : Mode.auto;
+
+/// The main screen's single Auto fan: ductbridge's room-sensor fan (MyFan)
+/// when it is switched on, else the unit's own.
+Fan autoFanFor(AirconInfo info) =>
+    info.smartFanEnabled == true ? Fan.smart : Fan.auto;

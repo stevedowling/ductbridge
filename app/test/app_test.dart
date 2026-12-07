@@ -327,7 +327,7 @@ void main() {
     info['myAutoModeEnabled'] = true;
     await launch(tester, fake: fake, size: const Size(1280, 800));
     expect(find.byTooltip('Zone 1: warmer'), findsNothing);
-    expect(find.textContaining('smart auto'), findsNWidgets(2));
+    expect(find.textContaining('· auto'), findsNWidgets(2));
     await close(tester);
   });
 

@@ -159,8 +159,29 @@ class AirconController extends ChangeNotifier {
 
   void setQuietNight(bool on) => _change({'info.quietNightModeEnabled': on});
 
-  void setSmartFanEnabled(bool on) =>
-      _change({'info.aaAutoFanModeEnabled': on});
+  /// Settings → Auto mode: room sensors (MyAuto, the official app's
+  /// MyAuto option) or the unit's own auto. Running in Auto now switches
+  /// to the chosen kind at once.
+  void setAutoModeRooms(bool rooms) {
+    final mode = data?.aircon.info.mode;
+    _change({
+      'info.myAutoModeEnabled': rooms,
+      if (mode == Mode.auto || mode == Mode.myAuto)
+        'info.mode': rooms ? Mode.myAuto.wire : Mode.auto.wire,
+    });
+  }
+
+  /// Settings → Auto fan: room sensors (MyFan, the official app's MyFan
+  /// option) or the unit's own auto fan. A fan on Auto now switches to the
+  /// chosen kind at once.
+  void setAutoFanRooms(bool rooms) {
+    final fan = data?.aircon.info.fan;
+    _change({
+      'info.aaAutoFanModeEnabled': rooms,
+      if (fan == Fan.auto || fan == Fan.smart)
+        'info.fan': rooms ? Fan.smart.wire : Fan.auto.wire,
+    });
+  }
 
   void setMyAutoTargets({required double cool, required double heat}) =>
       _change({

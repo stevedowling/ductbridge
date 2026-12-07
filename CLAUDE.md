@@ -663,7 +663,10 @@ a non-JSON redirect/401/403 through Cloudflare is `AccessDeniedException`; `/duc
 ductbridge 401 is told apart from Cloudflare's by its JSON body
 (`LoginRequiredException`). Settings screens: login, system name, Status
 (getSystemData + `/ductbridge/status`), Sensors (getSystemData +
-`/ductbridge/diagnostics`), Quiet night and Smart fan tuning
+`/ductbridge/diagnostics`), Auto mode and fan (`ui/auto_screen.dart`:
+the official app's MyAuto/MyFan options through `setAircon`; the main
+screen has one Auto mode and one Auto fan, which send `myauto`/`autoAA`
+when those are on, else `auto`), Quiet night and Auto fan tuning
 (`/ductbridge/settings`/`setSettings`), Zone balancing
 (`/ductbridge/setDampers`, needs ductbridge 0.12). Scenes and Events screens (app
 bar) add, edit and delete them (`ui/scenes_screen.dart`,

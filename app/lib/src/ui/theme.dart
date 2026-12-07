@@ -50,7 +50,7 @@ String modeLabel(Mode m) => switch (m) {
   Mode.vent => 'Fan',
   Mode.dry => 'Dry',
   Mode.auto => 'Auto',
-  Mode.myAuto => 'Smart',
+  Mode.myAuto => 'Auto',
 };
 
 /// What the unit is doing, e.g. "Cooling".
@@ -60,7 +60,7 @@ String modeDoing(Mode? m) => switch (m) {
   Mode.vent => 'Fan only',
   Mode.dry => 'Drying',
   Mode.auto => 'Auto',
-  Mode.myAuto => 'Smart auto',
+  Mode.myAuto => 'Auto',
   null => 'On',
 };
 
@@ -70,7 +70,7 @@ IconData modeIcon(Mode m) => switch (m) {
   Mode.vent => Icons.air,
   Mode.dry => Icons.water_drop_outlined,
   Mode.auto => Icons.autorenew,
-  Mode.myAuto => Icons.auto_awesome_outlined,
+  Mode.myAuto => Icons.autorenew,
 };
 
 String fanLabel(Fan f) => switch (f) {
@@ -78,7 +78,7 @@ String fanLabel(Fan f) => switch (f) {
   Fan.medium => 'Med',
   Fan.high => 'High',
   Fan.auto => 'Auto',
-  Fan.smart => 'Smart',
+  Fan.smart => 'Auto',
 };
 
 String formatTemp(double t) => '${t.toStringAsFixed(1)}°';
