@@ -266,7 +266,9 @@ class AirconInfo {
       quietNightRunning: j['quietNightModeIsRunning'] == true,
       smartFanEnabled: _bool(j['aaAutoFanModeEnabled']),
       uid: _str(j['uid']) ?? '',
+      // ductbridge sends 0.0 until the box has reported its firmware.
       cbFirmware: switch ((_int(j['cbFWRevMajor']), _int(j['cbFWRevMinor']))) {
+        (0, 0) => null,
         (final int a, final int b) => '$a.$b',
         _ => null,
       },

@@ -78,11 +78,14 @@ harmless); a scene is not.
 ## Security
 
 - ductbridge's own settings sit behind its web login. The app logs in with
-  `POST /ductbridge/login` and keeps the session cookie in memory only; the
-  username and password are in the platform keystore (as the service
-  token), sent only to ductbridge (home address or the Cloudflare
-  address), and the app logs in again when the session has expired.
-  "Forget this ductbridge" also forgets the login.
+  `POST /ductbridge/login`. The username, password and session cookie are
+  kept in the platform keystore (as the service token) and sent only to
+  ductbridge (home address or the Cloudflare address); the session is
+  reused across app starts. The app logs in again when the session has
+  expired, but never retries a login ductbridge refused (each failure
+  counts towards its lockout, which would also lock out the web app):
+  log in again in Settings. "Forget the login" ends the session on
+  ductbridge too; "Forget this ductbridge" also forgets the login.
 
 - ductbridge's tablet API is plain HTTP with no login, as the original
   tablet's was. For the home connection the app refuses any address that is

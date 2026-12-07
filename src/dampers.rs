@@ -13,6 +13,8 @@
 //! reports them, and the next report after the write is confirmed logs
 //! whether it took (see `BusState::observe`).
 
+use std::time::Instant;
+
 use serde_json::{json, Value};
 
 use crate::bridge::{BusState, Plan};
@@ -20,8 +22,11 @@ use crate::registers::{damper_limits, ZoneConfig, ZoneInfo};
 
 /// The write for `zone`'s new limits, after the checks: zone 1–number of
 /// zones; 0 ≤ min ≤ max ≤ 100, multiples of 5; a constant zone's max never
-/// lowered (it keeps air flowing through the unit).
-pub fn plan(st: &BusState, zone: u8, min: u8, max: u8) -> Result<Plan, String> {
+/// lowered (it keeps air flowing through the unit). No write when the
+/// limits asked for are already the desired ones (a pending write, else
+/// the box's report), so asking for the reported values again undoes a
+/// change still on its way.
+pub fn plan(st: &BusState, zone: u8, min: u8, max: u8, now: Instant) -> Result<Plan, String> {
     let (t, u) = st.unit.ok_or("the control box has not been found yet")?;
     let info = st
         .registers
@@ -49,7 +54,12 @@ pub fn plan(st: &BusState, zone: u8, min: u8, max: u8) -> Result<Plan, String> {
             cfg.max_damper
         ));
     }
-    if (min, max) == (cfg.min_damper, cfg.max_damper) {
+    let desired = st
+        .desired(&(t, u, ZoneConfig::REG, zone), now)
+        .map_or((cfg.min_damper, cfg.max_damper), |r| {
+            (r.payload[1], r.payload[2])
+        });
+    if (min, max) == desired {
         return Ok(Plan::default());
     }
     let w = damper_limits(current, min, max)?;
@@ -86,7 +96,6 @@ mod tests {
     use crate::bridge::{Bridge, TxMode};
     use crate::frame::encode;
     use crate::session::Phase;
-    use std::time::Instant;
 
     /// Unit 07:abcde, 3 zones, zone 3 constant; zone 2 min 5 max 100,
     /// zone 3 min 0 max 50.
@@ -108,12 +117,15 @@ mod tests {
 
     #[test]
     fn writes_register_04_with_the_other_bytes_echoed() {
-        let p = plan(&st(), 2, 10, 90).unwrap();
+        let p = plan(&st(), 2, 10, 90, Instant::now()).unwrap();
         assert_eq!(p.writes.len(), 1);
-        assert_eq!(p.writes[0].to_string(), "0701abcde04020a5a02010050");
+        assert_eq!(p.writes[0].to_string(), "0701abcde04020a5a00010000");
         assert!(p.log[0].contains("register 04 write") && p.log[0].contains("unverified"));
         // Unchanged: no write.
-        assert!(plan(&st(), 2, 5, 100).unwrap().writes.is_empty());
+        assert!(plan(&st(), 2, 5, 100, Instant::now())
+            .unwrap()
+            .writes
+            .is_empty());
         assert_eq!(
             zone_json(&st(), 2),
             json!({"zone": 2, "minDamper": 5, "maxDamper": 100})
@@ -121,10 +133,32 @@ mod tests {
     }
 
     #[test]
+    fn asking_for_the_reported_limits_undoes_a_pending_change() {
+        let mut s = st();
+        let now = Instant::now();
+        let w = plan(&s, 2, 10, 90, now).unwrap().writes[0];
+        s.pending.insert(
+            (7, 0xabcde, ZoneConfig::REG, 2),
+            crate::bridge::Pending {
+                record: w,
+                seq: 1,
+                accepted: now,
+                confirmed: false,
+            },
+        );
+        // Back to the reported 5/100: written, not skipped.
+        let back = plan(&s, 2, 5, 100, now).unwrap();
+        assert_eq!(back.writes.len(), 1);
+        assert_eq!(back.writes[0].payload[1..3], [5, 100]);
+        // The pending values again: nothing to do.
+        assert!(plan(&s, 2, 10, 90, now).unwrap().writes.is_empty());
+    }
+
+    #[test]
     fn legacy_boxes_log_the_command() {
         let mut s = st();
         s.legacy = true;
-        let p = plan(&s, 2, 10, 90).unwrap();
+        let p = plan(&s, 2, 10, 90, Instant::now()).unwrap();
         assert!(p.log[0].contains("setZoneData?zone=2&maxDamper=90&minDamper=10"));
     }
 
@@ -140,19 +174,23 @@ mod tests {
             (2, 0, 92, "steps of 5"),
             (3, 0, 45, "constant zone"),
         ] {
-            let e = plan(&s, z, min, max).unwrap_err();
+            let e = plan(&s, z, min, max, Instant::now()).unwrap_err();
             assert!(e.contains(why), "{z} {min} {max}: {e}");
         }
         // A constant zone's max may stay or go up; its min may change.
-        assert!(plan(&s, 3, 10, 50).is_ok());
-        assert!(plan(&s, 3, 0, 70).is_ok());
+        assert!(plan(&s, 3, 10, 50, Instant::now()).is_ok());
+        assert!(plan(&s, 3, 0, 70, Instant::now()).is_ok());
         // Without register 01 or the zone's 04: refused.
         let mut no04 = st();
         no04.registers
             .retain(|k, _| !(k.2 == ZoneConfig::REG && k.3 == 2));
-        assert!(plan(&no04, 2, 0, 100).unwrap_err().contains("register 04"));
+        assert!(plan(&no04, 2, 0, 100, Instant::now())
+            .unwrap_err()
+            .contains("register 04"));
         let mut no01 = st();
         no01.registers.retain(|k, _| k.2 != ZoneInfo::REG);
-        assert!(plan(&no01, 2, 0, 100).unwrap_err().contains("register 01"));
+        assert!(plan(&no01, 2, 0, 100, Instant::now())
+            .unwrap_err()
+            .contains("register 01"));
     }
 }

@@ -236,7 +236,7 @@ impl Diagnostics {
             })
             .collect();
         json!({
-            "missingAfterHours": missing_after.as_secs_f32() / 3600.0,
+            "missingAfterHours": (missing_after.as_secs_f64() / 3.6).round() / 1000.0,
             "zones": zones,
             "events": events,
         })
@@ -356,5 +356,7 @@ mod tests {
         assert_eq!(v["zones"]["1"]["mayBeMissing"], false);
         assert_eq!(v["zones"]["2"]["mayBeMissing"], false);
         assert_eq!(v["missingAfterHours"], 6.0);
+        let odd = Duration::from_secs_f32(0.7 * 3600.0);
+        assert_eq!(d.to_json(now, odd)["missingAfterHours"], 0.7);
     }
 }

@@ -93,6 +93,11 @@ class _Script implements AirconApi {
   }
 
   @override
+  Future<void> ductbridgeLogout(String cookie) async {
+    if (fail != null) throw fail!;
+  }
+
+  @override
   Via? get via => null;
 
   @override

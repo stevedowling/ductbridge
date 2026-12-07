@@ -105,6 +105,10 @@ class FailoverClient implements AirconApi {
   Future<String> ductbridgeLogin(String user, String password) =>
       _resendable((c) => c.ductbridgeLogin(user, password));
 
+  @override
+  Future<void> ductbridgeLogout(String cookie) =>
+      _resendable((c) => c.ductbridgeLogout(cookie));
+
   /// Sends the way the last poll went; from home, resent remotely when home
   /// cannot be reached (only for requests that are safe to repeat).
   Future<T> _resendable<T>(Future<T> Function(AirconApi) send) async {

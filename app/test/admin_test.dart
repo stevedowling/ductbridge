@@ -102,6 +102,32 @@ void main() {
       );
     });
 
+    test(
+      'through Cloudflare: a refusal at login is an Access problem',
+      () async {
+        for (final (code, body) in [(401, '<html>'), (302, ''), (403, '')]) {
+          final c = DuctbridgeClient(_remote, httpClient: _Fixed(code, body));
+          await expectLater(
+            c.ductbridgeLogin('me', 'pw'),
+            throwsA(isA<AccessDeniedException>()),
+            reason: '$code',
+          );
+        }
+        // ductbridge's own refusal through the tunnel stays a login failure.
+        final c = DuctbridgeClient(
+          _remote,
+          httpClient: _Fixed(
+            401,
+            '{"ack":false,"reason":"wrong username or password"}',
+          ),
+        );
+        await expectLater(
+          c.ductbridgeLogin('me', 'pw'),
+          throwsA(isA<LoginFailedException>()),
+        );
+      },
+    );
+
     test('sessionCookie reads Set-Cookie', () {
       expect(
         sessionCookie(
@@ -172,14 +198,16 @@ void main() {
       expect(a.store is MemorySettingsStore, isTrue);
       expect((a.store as MemorySettingsStore).login, isNull);
       expect(await a.logIn('me', 'correct horse'), isNull);
-      expect(
-        (a.store as MemorySettingsStore).login,
-        const Login('me', 'correct horse'),
-      );
+      final saved = (a.store as MemorySettingsStore).login!;
+      expect((saved.user, saved.password), ('me', 'correct horse'));
+      expect(saved.session, 'ductbridge_session=s2');
       await a.setDampers(1, 10, 90);
       expect(fake.damperRequests.last, {'zone': '1', 'min': '10', 'max': '90'});
+      // Forgetting the login also ends the session on ductbridge.
+      expect(fake.sessions, contains('s2'));
       expect(await a.logOut(), isNull);
       expect((a.store as MemorySettingsStore).login, isNull);
+      expect(fake.sessions, isEmpty);
     });
 
     test('a refused saved login is reported', () async {
@@ -189,7 +217,47 @@ void main() {
       await expectLater(a.settings(), throwsA(isA<LoginRequiredException>()));
       expect(a.auth, AdminAuth.loggedOut);
       expect(a.message, contains('refused the saved login'));
-      expect(fake.logins, 1, reason: 'not retried in a loop');
+      expect(fake.logins, 1);
+      // Every screen opening checks again: the refused login is not
+      // retried (each failure counts towards ductbridge's lockout).
+      for (var i = 0; i < 5; i++) {
+        await a.check();
+        await expectLater(
+          a.diagnostics(),
+          throwsA(isA<LoginRequiredException>()),
+        );
+      }
+      expect(fake.logins, 1);
+      expect(a.message, contains('refused the saved login'));
+      // Logging in again works and allows re-logins again.
+      expect(await a.logIn('me', 'correct horse'), isNull);
+      fake.sessions.clear();
+      await a.status();
+      expect(fake.logins, 3);
+    });
+
+    test('the session is reused across app starts', () async {
+      final fake = FakeDuctbridge();
+      final store = MemorySettingsStore()
+        ..login = const Login('me', 'correct horse');
+      await DuctbridgeAdmin(clientFor(fake), store).settings();
+      expect(fake.logins, 1);
+      expect(store.login!.session, 'ductbridge_session=s1');
+      // A new start (new admin): no new login, no new session.
+      final again = DuctbridgeAdmin(clientFor(fake), store);
+      await again.check();
+      expect(again.auth, AdminAuth.ok);
+      await again.settings();
+      expect(fake.logins, 1);
+      expect(fake.sessions, {'s1'});
+    });
+
+    test('a result after dispose does not throw', () async {
+      final fake = FakeDuctbridge();
+      final a = DuctbridgeAdmin(clientFor(fake), MemorySettingsStore());
+      final pending = a.check();
+      a.dispose();
+      await pending;
     });
 
     test('login switched off: no cookie needed', () async {

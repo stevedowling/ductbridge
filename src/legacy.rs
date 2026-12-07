@@ -429,12 +429,13 @@ pub fn commands_for(w: &Record, current: Option<&Record>) -> Result<Vec<Command>
                     p[1], p[2]
                 ));
             }
-            if changed(1, p[1]) || changed(2, p[2]) {
-                out.push(Command::new(
-                    format!("zone{n}.dampers"),
-                    format!("setZoneData?zone={n}&maxDamper={}&minDamper={}", p[2], p[1]),
-                ));
-            }
+            // Always sent, even when it matches the last report: the plan
+            // already skips real no-ops, and this one may undo a queued
+            // change (same key, so it replaces it).
+            out.push(Command::new(
+                format!("zone{n}.dampers"),
+                format!("setZoneData?zone={n}&maxDamper={}&minDamper={}", p[2], p[1]),
+            ));
         }
         r => return Err(format!("register {r:02x} has no legacy command")),
     }
@@ -904,9 +905,10 @@ pub(crate) mod tests {
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].payload, "setZoneData?zone=2&maxDamper=90&minDamper=10");
         assert!(!c[0].verified(), "logged as unverified");
-        // Unchanged: nothing to send. Min above max, max above 100: refused.
+        // Same as reported: still sent (it may undo a queued change).
         let same = Record { dest: 0x01, ..cur };
-        assert!(commands_for(&same, Some(&cur)).unwrap().is_empty());
+        assert_eq!(commands_for(&same, Some(&cur)).unwrap().len(), 1);
+        // Min above max, max above 100: refused.
         assert!(commands_for(&w(60, 50), Some(&cur)).is_err());
         assert!(commands_for(&w(0, 105), Some(&cur)).is_err());
         // Only that exact shape gets past the installer-settings policy.

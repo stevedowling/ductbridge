@@ -105,6 +105,9 @@ abstract interface class AirconApi {
   /// cookie (`name=value`). Throws [LoginFailedException] on refusal.
   Future<String> ductbridgeLogin(String user, String password);
 
+  /// Ends the session [cookie] on ductbridge (`POST /ductbridge/logout`).
+  Future<void> ductbridgeLogout(String cookie);
+
   /// The route the last successful request took; null before one.
   Via? get via;
   void close();
@@ -202,6 +205,9 @@ class DuctbridgeClient implements AirconApi {
       '/ductbridge/login',
       body: jsonEncode({'user': user, 'password': password}),
     );
+    // Cloudflare's own refusal (a redirect, or 401/403 without
+    // ductbridge's JSON body) is an Access problem, not a wrong password.
+    if (endpoint is AccessEndpoint && r.json is! Map) _checkAccess(r.status);
     if (r.status == 200) {
       final cookie = sessionCookie(r.setCookie);
       if (cookie != null) return cookie;
@@ -215,6 +221,22 @@ class DuctbridgeClient implements AirconApi {
       throw LoginFailedException(reason);
     }
     throw ProtocolException(reason ?? 'Unexpected reply (HTTP ${r.status})');
+  }
+
+  @override
+  Future<void> ductbridgeLogout(String cookie) async {
+    final r = await _send(
+      'POST',
+      '/ductbridge/logout',
+      body: '{}',
+      cookie: cookie,
+    );
+    if (endpoint is AccessEndpoint && r.json is! Map) _checkAccess(r.status);
+    if (r.status != 200) {
+      throw ProtocolException(
+        _reason(r.json) ?? 'Unexpected reply (HTTP ${r.status})',
+      );
+    }
   }
 
   /// `GET /setMonitor?json={event}`.

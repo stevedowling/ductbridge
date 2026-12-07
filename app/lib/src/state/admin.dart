@@ -32,9 +32,12 @@ const needLoginText = 'Log in to ductbridge to change this';
 /// the login of ductbridge's web app.
 ///
 /// The username and password are kept in the platform keystore
-/// ([SettingsStore.loadLogin]); the session cookie only in memory. A
-/// request answered "log in" logs in again with the saved login and is
-/// retried once. The same login works over either connection.
+/// ([SettingsStore.loadLogin]) with the session cookie, which is reused
+/// across app starts. A request answered "log in" logs in again with the
+/// saved login and is retried once. A refused saved login is not tried
+/// again until the user logs in (each failure counts towards ductbridge's
+/// lockout, which would also lock out the web app). The same login works
+/// over either connection.
 class DuctbridgeAdmin extends ChangeNotifier {
   DuctbridgeAdmin(this.api, this.store);
 
@@ -46,6 +49,14 @@ class DuctbridgeAdmin extends ChangeNotifier {
   bool _loaded = false;
   String? _cookie;
   String? _message;
+  bool _refused = false;
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
 
   AdminAuth get auth => _auth;
 
@@ -66,12 +77,26 @@ class DuctbridgeAdmin extends ChangeNotifier {
     } on Object {
       _login = null;
     }
+    _cookie ??= _login?.session;
   }
 
   void _set(AdminAuth a, [String? message]) {
     _auth = a;
     _message = message;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Keeps the new session with the saved login (best effort).
+  Future<void> _keepSession() async {
+    final l = _login;
+    if (l == null || l.session == _cookie) return;
+    final updated = l.withSession(_cookie);
+    try {
+      await store.saveLogin(updated);
+      _login = updated;
+    } on Object {
+      // Not kept: the next start just logs in again.
+    }
   }
 
   /// Asks ductbridge how its login stands, logging in with the saved login
@@ -113,7 +138,8 @@ class DuctbridgeAdmin extends ChangeNotifier {
     } on ApiException catch (e) {
       return e.message;
     }
-    final l = Login(user, password);
+    _refused = false;
+    final l = Login(user, password, session: _cookie);
     try {
       await store.saveLogin(l);
     } on SecretStoreException catch (e) {
@@ -127,8 +153,17 @@ class DuctbridgeAdmin extends ChangeNotifier {
     return null;
   }
 
-  /// Forgets the saved login on this device. Returns an error, or null.
+  /// Ends the session on ductbridge (best effort) and forgets the saved
+  /// login on this device. Returns an error, or null.
   Future<String?> logOut() async {
+    final c = _cookie;
+    if (c != null) {
+      try {
+        await api.ductbridgeLogout(c);
+      } on ApiException {
+        // Unreachable: the session expires on its own (30 days).
+      }
+    }
     _cookie = null;
     try {
       await store.saveLogin(null);
@@ -145,17 +180,22 @@ class DuctbridgeAdmin extends ChangeNotifier {
   Future<void> _relogin() async {
     _cookie = null;
     final l = _login;
-    if (l == null) {
-      _set(AdminAuth.loggedOut);
+    if (l == null || _refused) {
+      _set(AdminAuth.loggedOut, _refused ? _message : null);
       throw const LoginRequiredException(needLoginText);
     }
     try {
       _cookie = await api.ductbridgeLogin(l.user, l.password);
     } on LoginFailedException catch (e) {
-      _set(AdminAuth.loggedOut, 'ductbridge refused the saved login: $e');
+      _refused = true;
+      _set(
+        AdminAuth.loggedOut,
+        'ductbridge refused the saved login: $e. Log in again.',
+      );
       throw LoginRequiredException(needLoginText);
     }
     _set(AdminAuth.ok);
+    await _keepSession();
   }
 
   /// `GET` [path] (under `/ductbridge/`), logged in.

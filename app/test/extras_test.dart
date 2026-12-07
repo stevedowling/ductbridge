@@ -1,4 +1,6 @@
+import 'package:ductbridge_app/src/model/system.dart';
 import 'package:ductbridge_app/src/state/store.dart';
+import 'package:ductbridge_app/src/ui/dampers_screen.dart' show snap5;
 import 'package:ductbridge_app/src/ui/sensors_screen.dart' show formatAge;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -44,7 +46,7 @@ void main() {
     await tester.enterText(find.byType(TextField).at(1), 'correct horse');
     await tester.tap(find.widgetWithText(FilledButton, 'Log in'));
     await tester.pumpAndSettle();
-    expect(store.login, _login);
+    expect((store.login?.user, store.login?.password), ('me', 'correct horse'));
     expect(find.text('Logged in as me'), findsOneWidget);
     await close(tester);
   });
@@ -102,7 +104,60 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(fake.damperRequests, hasLength(1), reason: 'unchanged: not sent');
+    // The box never reports zone 3's change: said so after 30 s.
+    await tester.pump(const Duration(seconds: 31));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('waiting for the control box'), findsNothing);
+    expect(
+      find.text('The control box has not reported the new limits'),
+      findsOneWidget,
+    );
     await close(tester);
+  });
+
+  testWidgets('zone balancing: a reported 92 % is sent as a 5 % step', (
+    tester,
+  ) async {
+    final f = FakeDuctbridge();
+    final zones = (f.system['aircons'] as Map)['ac1']['zones'] as Map;
+    (zones['z03'] as Map)['maxDamper'] = 92;
+    await launch(
+      tester,
+      fake: f,
+      store: _store(login: _login),
+    );
+    await _openSettings(tester);
+    await _openTile(tester, 'Zone balancing');
+    final rs = find.descendant(
+      of: find.byKey(const ValueKey('dampers-3')),
+      matching: find.byType(RangeSlider),
+    );
+    final box = tester.getRect(rs);
+    // Drag only the min end to the right.
+    await tester.dragFrom(
+      Offset(box.left + 26, box.center.dy),
+      Offset(box.width * 0.15, 0),
+    );
+    await tester.pumpAndSettle();
+    final q = f.damperRequests.single;
+    expect(int.parse(q['min']!) % 5, 0);
+    expect(q['max'], '90');
+    await close(tester);
+  });
+
+  test('snap5 and firmware not reported yet', () {
+    expect(
+      [snap5(92), snap5(93), snap5(92, up: true), snap5(101)],
+      [90, 95, 95, 100],
+    );
+    final d = fixture();
+    final info = (d['aircons'] as Map)['ac1']['info'] as Map;
+    info['cbFWRevMajor'] = 0;
+    info['cbFWRevMinor'] = 0;
+    expect(SystemData.tryParse(d)!.aircon.info.cbFirmware, isNull);
+    info['cbFWRevMajor'] = 6;
+    info['cbFWRevMinor'] = 2;
+    expect(SystemData.tryParse(d)!.aircon.info.cbFirmware, '6.2');
   });
 
   testWidgets('quiet night settings load, change and save', (tester) async {

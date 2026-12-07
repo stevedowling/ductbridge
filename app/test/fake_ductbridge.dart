@@ -197,7 +197,12 @@ class FakeDuctbridge extends http.BaseClient {
       if (b['user'] != user || b['password'] != password) {
         return (401, {'ack': false, 'reason': 'wrong username or password'});
       }
-      sessions.add('s${sessions.length + 1}');
+      sessions.add('s$logins');
+      return (200, {'ack': true});
+    }
+    if (path == '/ductbridge/logout') {
+      final c = r.headers['Cookie'] ?? '';
+      sessions.removeWhere((s) => c == 'ductbridge_session=$s');
       return (200, {'ack': true});
     }
     if (!_authorised(r)) {

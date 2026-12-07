@@ -231,7 +231,13 @@ pub fn route(
         }
         "/ductbridge/diagnostics" => (200, handle.diagnostics(Instant::now()).to_string()),
         "/ductbridge/setDampers" => {
-            let num = |k: &str| api::query_param(&req.query, k).and_then(|v| v.parse::<u8>().ok());
+            // Out of u8 range → 255, which every check refuses with its
+            // own range message.
+            let num = |k: &str| {
+                api::query_param(&req.query, k)
+                    .and_then(|v| v.trim().parse::<i64>().ok())
+                    .map(|n| u8::try_from(n).unwrap_or(u8::MAX))
+            };
             let r = match (num("zone"), num("min"), num("max")) {
                 (Some(z), Some(min), Some(max)) => handle.set_dampers(z, min, max, Instant::now()),
                 _ => Err("zone, min and max are required (numbers)".into()),
@@ -240,7 +246,7 @@ pub fn route(
                 log_warn!("setDampers refused: {e}");
             }
             let mut body = api::ack("setDampers", &r);
-            if let Some(z) = num("zone") {
+            if let Some(z) = num("zone").filter(|z| (1..=crate::registers::MAX_ZONES).contains(z)) {
                 body["zone"] = crate::dampers::zone_json(&handle.snapshot(), z);
             }
             (200, body.to_string())
@@ -607,6 +613,14 @@ mod tests {
             r#"/setAircon?json={"ac1":{"zones":{"z01":{"maxDamper":90}}}}"#,
         );
         assert_eq!(d["ack"], false, "{d}");
+        // Out-of-range numbers get the range message, not "numbers".
+        for q in ["zone=1&min=0&max=300", "zone=1&min=-5&max=100"] {
+            let (_, d) = get(addr, &format!("/ductbridge/setDampers?{q}"));
+            assert!(
+                d["reason"].as_str().unwrap().contains("steps of 5"),
+                "{q}: {d}"
+            );
+        }
         for q in [
             "zone=2&min=0&max=100",
             "zone=1&min=10",

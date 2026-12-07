@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../api/client.dart' show sessionCookie;
 import '../api/endpoint.dart';
 
 /// How to reach ductbridge: directly at home, through Cloudflare Access,
@@ -91,18 +92,28 @@ class MemorySecretStore implements SecretStore {
   }
 }
 
-/// ductbridge's own login (the web app's), for its settings.
+/// ductbridge's own login (the web app's), for its settings, and the
+/// session cookie it last gave (reused across app starts, so the app does
+/// not open a new session on ductbridge each time).
 class Login {
-  const Login(this.user, this.password);
+  const Login(this.user, this.password, {this.session});
   final String user;
   final String password;
 
-  @override
-  bool operator ==(Object other) =>
-      other is Login && other.user == user && other.password == password;
+  /// `ductbridge_session=…`, or null.
+  final String? session;
+
+  Login withSession(String? s) => Login(user, password, session: s);
 
   @override
-  int get hashCode => Object.hash(user, password);
+  bool operator ==(Object other) =>
+      other is Login &&
+      other.user == user &&
+      other.password == password &&
+      other.session == session;
+
+  @override
+  int get hashCode => Object.hash(user, password, session);
 }
 
 /// Remembers [ConnectionSettings].
@@ -219,7 +230,9 @@ class PrefsSettingsStore implements SettingsStore {
     if (j is! Map) return null;
     final u = j['user'];
     final p = j['password'];
-    return u is String && p is String ? Login(u, p) : null;
+    final c = j['session'];
+    if (u is! String || p is! String) return null;
+    return Login(u, p, session: c is String ? sessionCookie(c) : null);
   }
 
   @override
@@ -230,7 +243,11 @@ class PrefsSettingsStore implements SettingsStore {
       } else {
         await _secrets.write(
           _loginKey,
-          jsonEncode({'user': l.user, 'password': l.password}),
+          jsonEncode({
+            'user': l.user,
+            'password': l.password,
+            'session': ?l.session,
+          }),
         );
       }
     } on Object {

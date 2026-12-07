@@ -145,7 +145,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 227 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 228 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -464,12 +464,16 @@ control must not depend on the internet).
   the open API (`setAircon` still refuses `minDamper`/`maxDamper`). Zone
   1–number of zones (register 01), 0 ≤ min ≤ max ≤ 100 in steps of 5, a
   constant zone's max never below its current max. Register boxes:
-  register 04 with bytes 1–2 = min/max and every other byte echoed from
-  the box's latest 04 (`registers::damper_limits`; refused without a valid
-  04). Legacy: the same write becomes one command,
+  register 04 `[zone, min, max, 00, motion config, 00, 00]`, the motion
+  config echoed from the box's latest 04; the readings (motion state,
+  error flags, RF strength) are never echoed (`registers::damper_limits`;
+  refused without a valid 04, which the motion config must come from). Legacy: the same write becomes one command,
   `setZoneData?zone=N&maxDamper=B&minDamper=A` (aa_interop `05-commands.md`),
   the only damper command `is_forbidden` lets through (that exact shape).
-  Unchanged values: no write. No optimistic update: reply `ack` plus the
+  No write when the limits asked for equal the desired ones (a pending
+  write, else the report), so asking for the reported values undoes a
+  queued change (legacy: the command is always sent and replaces the
+  queued one by key). No optimistic update: reply `ack` plus the
   zone's limits as the box reports them; the pending write clears when 04
   shows both values, and the next 04 after confirmation logs whether they
   took. The simulator applies both forms.
@@ -629,9 +633,12 @@ Flutter (3.50, `package:material_ui`), Android, iOS and Linux. Uses the
 tablet API (`getSystemData`, `setAircon`, `runScene`, `setScene`,
 `setMySystem`, and `setMonitor`, which needs ductbridge 0.11), plus
 ductbridge's own paths behind the web login (`state/admin.dart`,
-`DuctbridgeAdmin`): `POST /ductbridge/login` (JSON) → session cookie kept
-in memory, username/password in the keystore (`SettingsStore.loadLogin`),
-logged in again once on a 401; `/ductbridge/auth` off/setup handled. A
+`DuctbridgeAdmin`): `POST /ductbridge/login` (JSON) → session cookie,
+kept with the username/password in the keystore (`SettingsStore.loadLogin`)
+and reused across starts; logged in again once on a 401; a refused saved
+login is not retried until the user logs in (failures count towards
+ductbridge's lockout); "forget" also `POST /ductbridge/logout`s; at login,
+a non-JSON redirect/401/403 through Cloudflare is `AccessDeniedException`; `/ductbridge/auth` off/setup handled. A
 ductbridge 401 is told apart from Cloudflare's by its JSON body
 (`LoginRequiredException`). Settings screens: login, system name, Status
 (getSystemData + `/ductbridge/status`), Sensors (getSystemData +

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../model/system.dart';
@@ -80,11 +82,31 @@ class _ZoneLimits extends StatefulWidget {
   State<_ZoneLimits> createState() => _ZoneLimitsState();
 }
 
+/// How long to wait for the box to report new limits before saying so.
+const damperReportWait = Duration(seconds: 30);
+
+/// The nearest multiple of 5 (ductbridge only takes 5 % steps); [up]
+/// rounds up instead.
+int snap5(double v, {bool up = false}) {
+  final n = up ? (v / 5).ceil() : (v / 5).round();
+  return (n * 5).clamp(0, 100);
+}
+
 class _ZoneLimitsState extends State<_ZoneLimits> {
-  /// Being dragged, or asked for and not yet reported by the box.
+  /// Being dragged.
   RangeValues? _shown;
+
+  /// Asked for and not yet reported by the box.
   RangeValues? _asked;
+  bool _notTaken = false;
   bool _busy = false;
+  Timer? _wait;
+
+  @override
+  void dispose() {
+    _wait?.cancel();
+    super.dispose();
+  }
 
   RangeValues get _reported => RangeValues(
     widget.zone.minDamper.toDouble(),
@@ -94,22 +116,34 @@ class _ZoneLimitsState extends State<_ZoneLimits> {
   @override
   void didUpdateWidget(_ZoneLimits old) {
     super.didUpdateWidget(old);
-    if (_asked == _reported) _asked = null;
+    if (_asked == _reported) {
+      _asked = null;
+      _wait?.cancel();
+    }
+    if (_reported != _reportedOf(old.zone)) _notTaken = false;
   }
 
+  static RangeValues _reportedOf(Zone z) =>
+      RangeValues(z.minDamper.toDouble(), z.maxDamper.toDouble());
+
   Future<void> _send(RangeValues v) async {
-    var max = v.end;
-    if (widget.constant && max < widget.zone.maxDamper) {
-      max = widget.zone.maxDamper.toDouble();
+    // 5 % steps, also for a reported value that is not one (e.g. 92).
+    final constant = widget.constant;
+    var max = snap5(v.end, up: constant);
+    if (constant && max < widget.zone.maxDamper) {
+      max = snap5(widget.zone.maxDamper.toDouble(), up: true);
     }
-    final want = RangeValues(v.start.clamp(0, max), max);
-    if (want == _reported) {
+    final min = snap5(v.start).clamp(0, max);
+    final want = RangeValues(min.toDouble(), max.toDouble());
+    // Compared with what was last asked for, so going back undoes it.
+    if (want == (_asked ?? _reported)) {
       setState(() => _shown = null);
       return;
     }
     setState(() {
       _busy = true;
       _shown = want;
+      _notTaken = false;
     });
     try {
       await widget.admin.setDampers(
@@ -117,7 +151,17 @@ class _ZoneLimitsState extends State<_ZoneLimits> {
         want.start.round(),
         want.end.round(),
       );
-      _asked = want;
+      _asked = want == _reported ? null : want;
+      _wait?.cancel();
+      if (_asked != null) {
+        _wait = Timer(damperReportWait, () {
+          if (!mounted || _asked == null) return;
+          setState(() {
+            _asked = null;
+            _notTaken = true;
+          });
+        });
+      }
     } on Object catch (e) {
       if (mounted) showError(context, e);
     }
@@ -173,6 +217,13 @@ class _ZoneLimitsState extends State<_ZoneLimits> {
               'Asked for ${_asked!.start.round()}–${_asked!.end.round()} %; '
               'waiting for the control box',
               style: text.bodySmall,
+            )
+          else if (_notTaken)
+            Text(
+              'The control box has not reported the new limits',
+              style: text.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.error,
+              ),
             ),
         ],
       ),

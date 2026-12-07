@@ -477,7 +477,7 @@ impl Handle {
 
     /// Change a zone's damper limits (see [`crate::dampers`]).
     pub fn set_dampers(&self, zone: u8, min: u8, max: u8, now: Instant) -> Result<(), String> {
-        self.submit(now, |st| crate::dampers::plan(st, zone, min, max))
+        self.submit(now, |st| crate::dampers::plan(st, zone, min, max, now))
             .map_err(|e| e.to_string())
     }
 
