@@ -32,7 +32,9 @@ class _StatusScreenState extends State<StatusScreen> {
 
   Future<void> _load() async {
     final a = widget.admin;
-    if (a.auth == AdminAuth.unknown) await a.check();
+    if (a.auth == AdminAuth.unknown || a.auth == AdminAuth.failed) {
+      await a.check();
+    }
     if (!a.ready) {
       if (mounted) setState(() => _error = needLoginText);
       return;

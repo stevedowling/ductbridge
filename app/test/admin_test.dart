@@ -325,6 +325,23 @@ void main() {
       expect((a.user, a.auth, told), ('me', AdminAuth.unknown, true));
     });
 
+    test(
+      'unreachable is not a login problem; checking again recovers',
+      () async {
+        final fake = FakeDuctbridge()..offline = true;
+        final store = MemorySettingsStore()
+          ..login = const Login('me', 'correct horse');
+        final a = DuctbridgeAdmin(clientFor(fake), store);
+        await a.check();
+        expect(a.auth, AdminAuth.failed);
+        expect(a.message, contains('reach'));
+        expect(fake.logins, 0);
+        fake.offline = false;
+        await a.check();
+        expect(a.auth, AdminAuth.ok);
+      },
+    );
+
     test('logging out while ductbridge is unreachable', () async {
       final fake = FakeDuctbridge();
       final store = MemorySettingsStore();

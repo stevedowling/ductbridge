@@ -19,7 +19,8 @@ class _AdminGateState extends State<AdminGate> {
   void initState() {
     super.initState();
     if (widget.admin.auth == AdminAuth.unknown ||
-        widget.admin.auth == AdminAuth.loggedOut) {
+        widget.admin.auth == AdminAuth.loggedOut ||
+        widget.admin.auth == AdminAuth.failed) {
       widget.admin.check();
     }
   }
@@ -51,16 +52,21 @@ class LoginPrompt extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     final setup = admin.auth == AdminAuth.setup;
     final broken = admin.auth == AdminAuth.broken;
+    final failed = admin.auth == AdminAuth.failed;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.lock_outline, size: 48),
+            Icon(failed ? Icons.cloud_off : Icons.lock_outline, size: 48),
             const SizedBox(height: 16),
             Text(
-              setup || broken ? 'ductbridge login needed' : needLoginText,
+              failed
+                  ? 'Cannot reach ductbridge'
+                  : setup || broken
+                  ? 'ductbridge login needed'
+                  : needLoginText,
               style: text.titleMedium,
               textAlign: TextAlign.center,
             ),
@@ -69,7 +75,12 @@ class LoginPrompt extends StatelessWidget {
               Text(admin.message!, textAlign: TextAlign.center),
             ],
             const SizedBox(height: 16),
-            if (!setup && !broken)
+            if (failed)
+              FilledButton(
+                onPressed: admin.check,
+                child: const Text('Try again'),
+              )
+            else if (!setup && !broken)
               FilledButton(
                 onPressed: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(

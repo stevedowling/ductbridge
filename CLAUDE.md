@@ -641,7 +641,11 @@ kept with the username/password in the keystore (`SettingsStore.loadLogin`)
 and reused across starts; logged in again once on a 401 (one login in
 flight, shared by concurrent requests); a saved login refused with 401 is
 not retried until the user logs in (failures count towards ductbridge's
-lockout), a 429/409 is reported and retried later; a new login logs out
+lockout), a 429/409 is reported and retried later; a login is resent
+remotely only if home was not reached (not after a home timeout, which
+ductbridge may already have counted); an unreachable ductbridge shows
+"Cannot reach ductbridge" with "Try again" (`AdminAuth.failed`), not a
+login prompt; a new login logs out
 the previous session; "forget" clears locally, then `POST
 /ductbridge/logout`s (2 s at most); at login,
 a non-JSON redirect/401/403 through Cloudflare is `AccessDeniedException`; `/ductbridge/auth` off/setup handled. A

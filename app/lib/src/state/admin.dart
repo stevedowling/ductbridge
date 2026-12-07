@@ -24,6 +24,9 @@ enum AdminAuth {
 
   /// ductbridge cannot read its login file.
   broken,
+
+  /// Asking failed (unreachable, unexpected reply): not a login problem.
+  failed,
 }
 
 /// What screens show instead of failing when the login is needed.
@@ -140,7 +143,7 @@ class DuctbridgeAdmin extends ChangeNotifier {
     } on LoginRequiredException {
       // No saved login, or it was refused: already said so.
     } on ApiException catch (e) {
-      _set(_auth, e.message);
+      _set(AdminAuth.failed, e.message);
     }
   }
 

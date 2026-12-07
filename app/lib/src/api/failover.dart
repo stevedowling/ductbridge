@@ -84,8 +84,8 @@ class FailoverClient implements AirconApi {
   Future<void> setSystemName(String name) =>
       _resendable((c) => c.setSystemName(name));
 
-  // ductbridge's own paths: reads, absolute settings and logins are all
-  // safe to repeat.
+  // ductbridge's own paths: reads, absolute settings and logouts are safe
+  // to repeat.
   @override
   Future<Object?> ductbridgeGet(
     String path, {
@@ -103,20 +103,27 @@ class FailoverClient implements AirconApi {
 
   @override
   Future<String> ductbridgeLogin(String user, String password) =>
-      _resendable((c) => c.ductbridgeLogin(user, password));
+      _resendable((c) => c.ductbridgeLogin(user, password), onlyIfUnsent: true);
 
   @override
   Future<void> ductbridgeLogout(String cookie) =>
       _resendable((c) => c.ductbridgeLogout(cookie));
 
   /// Sends the way the last poll went; from home, resent remotely when home
-  /// cannot be reached (only for requests that are safe to repeat).
-  Future<T> _resendable<T>(Future<T> Function(AirconApi) send) async {
+  /// cannot be reached (only for requests that are safe to repeat). With
+  /// [onlyIfUnsent] (logins: a failure counts towards ductbridge's lockout,
+  /// a success opens a session), not when home may have got it but
+  /// answered too late.
+  Future<T> _resendable<T>(
+    Future<T> Function(AirconApi) send, {
+    bool onlyIfUnsent = false,
+  }) async {
     if (_via == Via.remote) return send(remote);
     try {
       return await send(home);
     } on ApiException catch (e) {
       if (!_noRoute(e)) rethrow;
+      if (onlyIfUnsent && e is UnreachableException && e.maybeSent) rethrow;
       _via = Via.remote;
       _homeTried = _now();
       return send(remote);

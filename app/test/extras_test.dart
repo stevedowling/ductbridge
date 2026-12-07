@@ -63,6 +63,21 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('settings screens: unreachable, then try again', (tester) async {
+    final fake = await launch(tester, store: _store(login: _login));
+    await _openSettings(tester);
+    fake.offline = true;
+    await _openTile(tester, 'Smart fan tuning');
+    expect(find.text('Cannot reach ductbridge'), findsOneWidget);
+    expect(find.text('Log in'), findsNothing);
+    fake.offline = false;
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cannot reach ductbridge'), findsNothing);
+    expect(find.text('Reset to defaults'), findsOneWidget);
+    await close(tester);
+  });
+
   testWidgets('zone balancing: drag, constant zone, box reports', (
     tester,
   ) async {

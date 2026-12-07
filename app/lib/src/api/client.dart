@@ -19,7 +19,11 @@ sealed class ApiException implements Exception {
 
 /// No answer: wrong address, ductbridge stopped, or not on the network.
 class UnreachableException extends ApiException {
-  const UnreachableException(super.message);
+  const UnreachableException(super.message, {this.maybeSent = false});
+
+  /// The request went out but no answer came in time: ductbridge may have
+  /// acted on it (e.g. counted a failed login).
+  final bool maybeSent;
 }
 
 /// The address is not on a private network (or no longer resolves to
@@ -384,10 +388,16 @@ class DuctbridgeClient implements AirconApi {
     } on ApiException {
       rethrow;
     } on http.RequestAbortedException {
-      throw UnreachableException('No answer from ${endpoint.label}');
+      throw UnreachableException(
+        'No answer from ${endpoint.label}',
+        maybeSent: true,
+      );
     } on TimeoutException {
       stop();
-      throw UnreachableException('No answer from ${endpoint.label}');
+      throw UnreachableException(
+        'No answer from ${endpoint.label}',
+        maybeSent: true,
+      );
     } on HandshakeException {
       throw UnreachableException(
         'Secure connection to ${endpoint.label} failed (certificate)',
