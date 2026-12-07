@@ -303,6 +303,11 @@ tablet where you can:
   means it does not (capture the original tablet resetting it instead).
   Register boxes get a register 01 write, older XML boxes
   `setSystemData?filterCleanWarning=0`.
+- Damper limits (untested, installer setting): change one zone's min or
+  max in the companion app (Settings → Zone balancing), then check the
+  log: `damper limits: zone N now reports min A max B` means it works;
+  `still reports` means it does not. Put it back afterwards if it was
+  only a test.
 - Sensor pairing on a newer box: see "Newer control boxes" below. Older
   XML boxes cannot pair sensors through ductbridge.
 - With the VPN on and Wi-Fi off, the app still finds and controls the system.

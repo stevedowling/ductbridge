@@ -34,6 +34,7 @@ class _Script implements AirconApi {
   final SystemData data;
   ApiException? fail;
   int fetches = 0;
+  int logins = 0;
   final sets = <Map<String, Object?>>[];
   final scenes = <String>[];
 
@@ -66,6 +67,36 @@ class _Script implements AirconApi {
   Future<void> setScene(Map<String, Object?> scene) async {
     if (fail != null) throw fail!;
     sets.add({'scene': scene});
+  }
+
+  @override
+  Future<void> setSystemName(String name) async {
+    if (fail != null) throw fail!;
+    sets.add({'system': name});
+  }
+
+  @override
+  Future<Object?> ductbridgeGet(
+    String path, {
+    Map<String, String> query = const {},
+    Object? jsonParam,
+    String? cookie,
+  }) async {
+    if (fail != null) throw fail!;
+    sets.add({'get': path});
+    return {'path': path};
+  }
+
+  @override
+  Future<String> ductbridgeLogin(String user, String password) async {
+    if (fail != null) throw fail!;
+    logins++;
+    return 'ductbridge_session=x';
+  }
+
+  @override
+  Future<void> ductbridgeLogout(String cookie) async {
+    if (fail != null) throw fail!;
   }
 
   @override
@@ -223,6 +254,19 @@ void main() {
         throwsA(isA<RefusedException>()),
       );
       expect(remote.sets, isEmpty);
+    });
+
+    test('a login home may have got is not resent remotely', () async {
+      home.fail = const UnreachableException('late', maybeSent: true);
+      await expectLater(
+        c.ductbridgeLogin('me', 'pw'),
+        throwsA(isA<UnreachableException>()),
+      );
+      expect(remote.logins, 0);
+      // Home not reachable at all: sent remotely.
+      home.fail = const UnreachableException('refused');
+      expect(await c.ductbridgeLogin('me', 'pw'), 'ductbridge_session=x');
+      expect(remote.logins, 1);
     });
 
     test('scenes go the way the last poll went', () async {

@@ -1,6 +1,6 @@
-//! ductbridge's own settings (MySleep$aver, MyFan), for the web app:
-//! `GET /ductbridge/settings` reads them and
-//! `GET /ductbridge/setSettings?json={"mySleepSaver":{…},"myFan":{…}}`
+//! ductbridge's own settings (MySleep$aver, MyFan, sensor diagnostics), for
+//! the web and companion apps: `GET /ductbridge/settings` reads them and
+//! `GET /ductbridge/setSettings?json={"mySleepSaver":{…},"myFan":{…},"diagnostics":{…}}`
 //! changes them. Fields sent are merged over the stored ones; the change is
 //! all-or-nothing and range-checked. Pure: state in, new state out.
 
@@ -11,7 +11,11 @@ use crate::state::{parse_hhmm, AppState};
 
 /// The settings as JSON.
 pub fn get(app: &AppState) -> Value {
-    json!({ "mySleepSaver": app.sleep_saver, "myFan": app.my_fan })
+    json!({
+        "mySleepSaver": app.sleep_saver,
+        "myFan": app.my_fan,
+        "diagnostics": app.diagnostics,
+    })
 }
 
 /// Merge `patch`'s fields over `cur`, refusing unknown fields.
@@ -78,6 +82,13 @@ pub fn set(query: &str, app: &AppState) -> Result<(AppState, Vec<String>), Strin
                 }
                 new.my_fan = f;
             }
+            "diagnostics" => {
+                let d = merge(&app.diagnostics, val, k)?;
+                if !d.valid() {
+                    return Err("diagnostics out of range: missingHours 0.5–72".into());
+                }
+                new.diagnostics = d;
+            }
             _ => return Err(format!("unknown settings section {k:?}")),
         }
     }
@@ -90,6 +101,12 @@ pub fn set(query: &str, app: &AppState) -> Result<(AppState, Vec<String>), Strin
     }
     if new.my_fan != app.my_fan {
         log.push(format!("settings: MyFan now {}", json!(new.my_fan)));
+    }
+    if new.diagnostics != app.diagnostics {
+        log.push(format!(
+            "settings: diagnostics now {}",
+            json!(new.diagnostics)
+        ));
     }
     Ok((new, log))
 }
@@ -113,6 +130,22 @@ mod tests {
         assert_eq!(v["mySleepSaver"]["tooWarm"], 1.5);
         assert_eq!(v["mySleepSaver"]["minSwitchMinutes"], 20);
         assert_eq!(v["myFan"]["band"], 1.0);
+        assert_eq!(v["diagnostics"]["missingHours"], 6.0);
+    }
+
+    #[test]
+    fn diagnostics_hours_are_range_checked() {
+        let app = AppState::default();
+        let (new, log) = set(&q(r#"{"diagnostics":{"missingHours":12}}"#), &app).unwrap();
+        assert_eq!(new.diagnostics.missing_hours, 12.0);
+        assert_eq!(log.len(), 1);
+        for bad in [
+            r#"{"diagnostics":{"missingHours":0.1}}"#,
+            r#"{"diagnostics":{"missingHours":100}}"#,
+            r#"{"diagnostics":{"other":1}}"#,
+        ] {
+            assert!(set(&q(bad), &app).is_err(), "{bad}");
+        }
     }
 
     #[test]

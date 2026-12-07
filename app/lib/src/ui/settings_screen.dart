@@ -1,8 +1,14 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart' show Via;
+import '../state/admin.dart';
 import '../state/controller.dart';
 import '../state/store.dart';
+import 'admin_widgets.dart';
+import 'dampers_screen.dart';
+import 'sensors_screen.dart';
+import 'status_screen.dart';
+import 'tuning_screens.dart';
 import 'zone_card.dart' show showRenameDialog;
 
 class SettingsScreen extends StatelessWidget {
@@ -10,6 +16,7 @@ class SettingsScreen extends StatelessWidget {
     super.key,
     required this.settings,
     required this.controller,
+    required this.admin,
     required this.onEditHome,
     required this.onEditRemote,
     required this.onForget,
@@ -17,6 +24,7 @@ class SettingsScreen extends StatelessWidget {
 
   final ConnectionSettings settings;
   final AirconController controller;
+  final DuctbridgeAdmin admin;
   final VoidCallback onEditHome;
   final VoidCallback onEditRemote;
 
@@ -29,9 +37,13 @@ class SettingsScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: ListenableBuilder(
-        listenable: controller,
+        listenable: Listenable.merge([controller, admin]),
         builder: (context, _) {
-          final info = controller.data?.aircon.info;
+          final data = controller.data;
+          final info = data?.aircon.info;
+          void open(Widget screen) =>
+              Navigator.of(context)
+                  .push(MaterialPageRoute<void>(builder: (_) => screen));
           return ListView(
             children: [
               _Header('Connection'),
@@ -68,7 +80,81 @@ class SettingsScreen extends StatelessWidget {
                   null => 'Not yet',
                 }),
               ),
-              if (info != null) ...[
+              ListTile(
+                leading: const Icon(Icons.key_outlined),
+                title: const Text('ductbridge login'),
+                subtitle: Text(switch (admin.auth) {
+                  AdminAuth.ok =>
+                    'Logged in${admin.user == null ? '' : ' as ${admin.user}'}',
+                  AdminAuth.off => 'Not needed (login switched off)',
+                  AdminAuth.setup => 'Not set up yet: use the web app',
+                  AdminAuth.broken => 'ductbridge cannot read its login',
+                  _ =>
+                    admin.user == null
+                        ? 'Needed for the settings below'
+                        : 'Saved for ${admin.user}',
+                }),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => open(LoginScreen(admin: admin)),
+              ),
+              if (data != null && info != null) ...[
+                _Header('System'),
+                ListTile(
+                  leading: const Icon(Icons.home_work_outlined),
+                  title: const Text('System name'),
+                  subtitle: Text(data.name),
+                  enabled: controller.canControl,
+                  onTap: () async {
+                    final n = await showRenameDialog(
+                      context,
+                      'Rename system',
+                      data.name,
+                    );
+                    if (n != null) controller.renameSystem(n);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.info_outline),
+                  title: const Text('Status'),
+                  subtitle: const Text('Versions, firmware, activation'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () =>
+                      open(StatusScreen(controller: controller, admin: admin)),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.sensors),
+                  title: const Text('Sensors'),
+                  subtitle: const Text('Signal, battery, recent events'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () =>
+                      open(SensorsScreen(controller: controller, admin: admin)),
+                ),
+                _Header('ductbridge settings'),
+                if (info.quietNight != null)
+                  ListTile(
+                    leading: const Icon(Icons.bedtime_outlined),
+                    title: const Text('Quiet night'),
+                    subtitle: const Text('Window, night mode, rooms'),
+                    trailing: _lock(admin),
+                    onTap: () => open(
+                      QuietNightScreen(admin: admin, zones: data.aircon.zones),
+                    ),
+                  ),
+                ListTile(
+                  leading: const Icon(Icons.air),
+                  title: const Text('Smart fan tuning'),
+                  subtitle: const Text('How the speed is picked'),
+                  trailing: _lock(admin),
+                  onTap: () => open(SmartFanScreen(admin: admin)),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.tune),
+                  title: const Text('Zone balancing'),
+                  subtitle: const Text('Damper limits (installer setting)'),
+                  trailing: _lock(admin),
+                  onTap: () =>
+                      open(DampersScreen(controller: controller, admin: admin)),
+                ),
                 _Header('Aircon'),
                 ListTile(
                   leading: const Icon(Icons.edit_outlined),
@@ -141,6 +227,18 @@ class SettingsScreen extends StatelessWidget {
     );
   }
 }
+
+/// A lock while ductbridge's login is still needed, else a chevron.
+/// A lock unless the settings can be used (or a saved login, not yet
+/// checked, probably can).
+Widget _lock(DuctbridgeAdmin admin) => Icon(
+  admin.ready ||
+          ((admin.auth == AdminAuth.unknown ||
+                  admin.auth == AdminAuth.failed) &&
+              admin.user != null)
+      ? Icons.chevron_right
+      : Icons.lock_outline,
+);
 
 class _Header extends StatelessWidget {
   const _Header(this.title);

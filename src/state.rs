@@ -113,6 +113,32 @@ impl MyFanSettings {
     }
 }
 
+/// Zone sensor diagnostics settings (see [`crate::diagnostics`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DiagnosticsSettings {
+    /// Hours a sensor zone's temperature and RF strength may stay unchanged
+    /// (while other zones' change) before it is flagged "may be missing".
+    pub missing_hours: f32,
+}
+
+impl Default for DiagnosticsSettings {
+    fn default() -> Self {
+        DiagnosticsSettings { missing_hours: 6.0 }
+    }
+}
+
+impl DiagnosticsSettings {
+    /// 0.5–72 hours.
+    pub fn valid(&self) -> bool {
+        self.missing_hours.is_finite() && (0.5..=72.0).contains(&self.missing_hours)
+    }
+
+    pub fn missing_after(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f32(self.missing_hours * 3600.0)
+    }
+}
+
 /// What MySleep$aver (quiet night) does overnight.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -289,6 +315,8 @@ pub struct AppState {
     pub my_fan: MyFanSettings,
     /// MySleep$aver's settings.
     pub sleep_saver: SleepSaverSettings,
+    /// Zone sensor diagnostics settings.
+    pub diagnostics: DiagnosticsSettings,
     /// Local time (days × 1440 + minute) quiet night last switched to its
     /// night mode or back to cooling; cleared when the night ends.
     pub quiet_night_switched: Option<u32>,
@@ -329,6 +357,7 @@ impl Default for AppState {
             my_fan_selected: false,
             my_fan: MyFanSettings::default(),
             sleep_saver: SleepSaverSettings::default(),
+            diagnostics: DiagnosticsSettings::default(),
             quiet_night_switched: None,
             scene_stop: None,
             scene_last_run: BTreeMap::new(),
@@ -388,6 +417,10 @@ impl AppState {
         if !self.my_fan.valid() {
             fixed.push("MyFan settings invalid; reset to defaults".into());
             self.my_fan = MyFanSettings::default();
+        }
+        if !self.diagnostics.valid() {
+            fixed.push("diagnostics settings invalid; reset to defaults".into());
+            self.diagnostics = DiagnosticsSettings::default();
         }
         if !self.sleep_saver.valid() {
             fixed.push("MySleep$aver settings invalid; reset to defaults".into());

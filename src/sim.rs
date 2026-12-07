@@ -66,6 +66,8 @@ pub struct SimBox {
     next_pair: Instant,
     /// Filter clean warning (register 01 byte 6 / `filterCleanWarning`).
     filter: u8,
+    /// Damper limits (min, max) per zone (register 04 bytes 1–2).
+    dampers: Vec<(u8, u8)>,
     /// Registers changed since last reported.
     dirty: BTreeSet<Key>,
     /// Speak the legacy XML channel instead of CAN2 registers.
@@ -108,6 +110,7 @@ impl SimBox {
             next_heartbeat: now + HEARTBEAT,
             next_pair: now + PAIR_EVERY,
             filter: 0,
+            dampers: vec![(0, 100); 4],
             dirty: BTreeSet::new(),
             legacy: false,
         };
@@ -179,14 +182,16 @@ impl SimBox {
             request,
             &format!(
                 "<zone{n}><name>ZONE {n}</name><setting>{}</setting>\
-                 <userPercentSetting>{}</userPercentSetting><maxDamper>100</maxDamper>\
-                 <minDamper>0</minDamper><userPercentAvail>1</userPercentAvail>\
+                 <userPercentSetting>{}</userPercentSetting><maxDamper>{}</maxDamper>\
+                 <minDamper>{}</minDamper><userPercentAvail>1</userPercentAvail>\
                  <actualTemp>{:.1}</actualTemp><desiredTemp>{:.1}</desiredTemp>\
                  <RFstrength>{}</RFstrength><hasLowBatt>0</hasLowBatt>\
                  <hasClimateControl>{}</hasClimateControl><tempSensorClash>0</tempSensorClash>\
                  <motionCurrentState>0</motionCurrentState></zone{n}>",
                 u8::from(z[1] & 0x80 != 0),
                 z[1] & 0x7f,
+                self.dampers[n as usize - 1].1,
+                self.dampers[n as usize - 1].0,
                 sensor.unwrap_or(0.0),
                 z[3] as f32 / 2.0,
                 if sensor.is_some() { 50 } else { 0 },
@@ -261,6 +266,12 @@ impl SimBox {
                                 ("desiredTemp", Some(t)) if (16.0..=32.0).contains(&t) => {
                                     z[3] = (t * 2.0).round() as u8
                                 }
+                                ("maxDamper", Some(m)) if (0.0..=100.0).contains(&m) => {
+                                    self.dampers[n as usize - 1].1 = m as u8
+                                }
+                                ("minDamper", Some(m)) if (0.0..=100.0).contains(&m) => {
+                                    self.dampers[n as usize - 1].0 = m as u8
+                                }
                                 _ => ok = false,
                             }
                         }
@@ -294,7 +305,15 @@ impl SimBox {
         match register {
             0x01 => self.rec(0x01, [0x20, n, 1, 1, 0, 0, self.filter]),
             0x03 => self.rec(0x03, self.zones[zone as usize - 1]),
-            0x04 => self.rec(0x04, [zone, 0, 100, 0, 0, 0, 0]),
+            0x04 => {
+                let (min, max) = self.dampers[zone as usize - 1];
+                let rssi = if self.measured[zone as usize - 1].is_some() {
+                    50
+                } else {
+                    0
+                };
+                self.rec(0x04, [zone, min, max, 0, 0, 0, rssi])
+            }
             0x05 => self.rec(0x05, self.status),
             0x12 => {
                 let [_, a, b, c] = SIM_SENSOR.to_be_bytes();
@@ -388,6 +407,15 @@ impl SimBox {
                         self.filter = 0;
                     }
                     out.push(self.record_for((0x01, 0)));
+                }
+                // Damper limits.
+                0x04 if w.uid == SIM_UNIT.1 => {
+                    let n = w.payload[0];
+                    if (1..=self.zones.len() as u8).contains(&n) && w.payload[1] <= w.payload[2] {
+                        self.dampers[n as usize - 1] = (w.payload[1], w.payload[2]);
+                        out.push(self.record_for((0x04, n)));
+                        self.dirty.remove(&(0x04, n));
+                    }
                 }
                 // Attach the waiting sensor to a zone: it now reports there.
                 0x12 if w.uid == SIM_UNIT.1 => {

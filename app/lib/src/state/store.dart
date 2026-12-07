@@ -1,8 +1,11 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show setEquals;
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../api/client.dart' show sessionCookie;
 import '../api/endpoint.dart';
 
 /// How to reach ductbridge: directly at home, through Cloudflare Access,
@@ -91,6 +94,62 @@ class MemorySecretStore implements SecretStore {
   }
 }
 
+/// ductbridge's own login (the web app's), for its settings, and the
+/// session cookie it last gave (reused across app starts, so the app does
+/// not open a new session on ductbridge each time).
+class Login {
+  const Login(this.user, this.password, {this.session, this.at = const {}});
+  final String user;
+  final String password;
+
+  /// `ductbridge_session=…`, or null.
+  final String? session;
+
+  /// The addresses ([addressOf]) the user has used this login with. Saving
+  /// a new address asks before the login is sent there. Empty for a login
+  /// saved before this was kept: then it counts for the current addresses.
+  final Set<String> at;
+
+  Login withSession(String? s) => Login(user, password, session: s, at: at);
+
+  Login withAddresses(Iterable<String> more) =>
+      Login(user, password, session: session, at: {...at, ...more});
+
+  @override
+  bool operator ==(Object other) =>
+      other is Login &&
+      other.user == user &&
+      other.password == password &&
+      other.session == session &&
+      setEquals(other.at, at);
+
+  @override
+  int get hashCode =>
+      Object.hash(user, password, session, Object.hashAllUnordered(at));
+}
+
+/// How a saved login remembers an address: the home's host and port, or
+/// the remote's origin.
+String addressOf(Endpoint e) => e is AccessEndpoint ? '${e.origin}' : e.label;
+
+/// The addresses of [s].
+Set<String> addressesOf(ConnectionSettings s) => {
+  if (s.home case final h?) addressOf(h),
+  if (s.remote case final r?) addressOf(r),
+};
+
+/// Whether to ask before [login] is used with [address] (the user has not
+/// used it there). A login saved without addresses counts for [current].
+bool loginNeedsConfirm(
+  Login? login,
+  ConnectionSettings current,
+  String address,
+) {
+  if (login == null) return false;
+  final known = login.at.isEmpty ? addressesOf(current) : login.at;
+  return !known.contains(address);
+}
+
 /// Remembers [ConnectionSettings].
 ///
 /// The home address and the remote URL are plain preferences. The service
@@ -101,6 +160,13 @@ abstract interface class SettingsStore {
 
   /// Throws [SecretStoreException] if the token cannot be stored.
   Future<void> saveRemote(AccessEndpoint? e);
+
+  /// ductbridge's login, kept only in the keystore; null if none (or the
+  /// keystore cannot be read).
+  Future<Login?> loadLogin();
+
+  /// Throws [SecretStoreException] if the keystore refuses.
+  Future<void> saveLogin(Login? l);
 }
 
 class PrefsSettingsStore implements SettingsStore {
@@ -112,6 +178,7 @@ class PrefsSettingsStore implements SettingsStore {
   static const _homeKey = 'endpoint.v1';
   static const _remoteKey = 'remote.v1';
   static const _tokenKey = 'remote.token.v1';
+  static const _loginKey = 'ductbridge.login.v1';
 
   final SharedPreferencesAsync _prefs;
   final SecretStore _secrets;
@@ -185,6 +252,55 @@ class PrefsSettingsStore implements SettingsStore {
     await _prefs.setString(_remoteKey, jsonEncode({'url': '${e.origin}'}));
   }
 
+  @override
+  Future<Login?> loadLogin() async {
+    String? s;
+    try {
+      s = await _secrets.read(_loginKey);
+    } on Object {
+      return null;
+    }
+    final j = _decode(s ?? '');
+    if (j is! Map) return null;
+    final u = j['user'];
+    final p = j['password'];
+    final c = j['session'];
+    final at = j['at'];
+    if (u is! String || p is! String) return null;
+    return Login(
+      u,
+      p,
+      session: c is String ? sessionCookie(c) : null,
+      at: at is List ? {...at.whereType<String>()} : const {},
+    );
+  }
+
+  @override
+  Future<void> saveLogin(Login? l) async {
+    try {
+      if (l == null) {
+        await _secrets.delete(_loginKey);
+      } else {
+        await _secrets.write(
+          _loginKey,
+          jsonEncode({
+            'user': l.user,
+            'password': l.password,
+            'session': ?l.session,
+            if (l.at.isNotEmpty) 'at': [...l.at],
+          }),
+        );
+      }
+    } on Object {
+      throw SecretStoreException(
+        l == null
+            ? 'Could not delete the login from this device\'s keystore.'
+            : 'Could not store the login securely. On Linux this needs a '
+                  'keyring (GNOME Keyring or KWallet) running.',
+      );
+    }
+  }
+
   static Object? _decode(String s) {
     try {
       return jsonDecode(s);
@@ -199,6 +315,18 @@ class MemorySettingsStore implements SettingsStore {
 
   ConnectionSettings settings;
   bool secretsBroken = false;
+  Login? login;
+
+  @override
+  Future<Login?> loadLogin() async => login;
+
+  @override
+  Future<void> saveLogin(Login? l) async {
+    if (secretsBroken) {
+      throw const SecretStoreException('Could not store the login securely.');
+    }
+    login = l;
+  }
 
   @override
   Future<ConnectionSettings> load() async => settings;

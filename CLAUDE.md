@@ -50,9 +50,11 @@ src/features.rs   timers, climate control, MyAuto, quiet night (pure: snapshot+t
 src/sim.rs        simulated control box (pure SimBox + SimLink) for --simulate
 src/probe.rs      read-only probe of a legacy XML box (--probe FILE; pure + scrub)
 src/pairing.rs    wireless sensor pairing via register 12 (web app, register boxes; pure)
+src/dampers.rs    damper limits (min/max per zone) via /ductbridge/setDampers (pure)
+src/diagnostics.rs zone sensor diagnostics: changes, flag history, "may be missing" (pure)
 src/scenes.rs     scenes (myScenes): add/edit/delete via /setScene, kept in the state file
 src/monitors.rs   events (myMonitors): /setMonitor, zone-temperature trigger → aircon settings
-src/settings.rs   ductbridge's own settings (MySleep$aver, MyFan) for the web app (pure)
+src/settings.rs   ductbridge's own settings (MySleep$aver, MyFan, diagnostics) (pure)
 src/web.rs        web app at /ductbridge/ (embedded src/web/index.html) and its login
 src/legacy.rs     legacy XML transport: XML replies → register records, register
                   writes → setSystemData/setZoneData commands, poll/command channel
@@ -63,7 +65,8 @@ src/bin/ductbridge.rs           bus daemon (opens port, reconnects, runs bridge)
 src/bin/ductbridge-monitor.rs   listen-only bus monitor (never transmits)
 packaging/        systemd unit, example config, INSTALL.md, pitest.py (on-Pi checks)
 app/              Flutter companion app (Android, iOS, Linux); see app/README.md
-.github/workflows/ci.yml        fmt, clippy, test, aarch64 cross-build (PRs; called on main)
+.github/workflows/ci.yml        fmt, clippy, test, aarch64 cross-build (PRs; called on main);
+                                a Markdown-only push to a PR skips it if the last commit passed
 .github/workflows/app.yml       app: format, analyze, test; Linux, APK, iOS builds (app PRs)
 .github/workflows/release.yml   merge to main: ci.yml, then tag v<Cargo version> + release if new
 .github/workflows/app-release.yml  merge to main touching app/: app.yml, then app-v<pubspec> release
@@ -143,7 +146,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 219 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. Unit-tested (`cargo test`); smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -225,8 +228,9 @@ PyPI client. Behaviour worth knowing:
   aa_interop `04-registers.md`); legacy boxes get
   `setSystemData?filterCleanWarning=0` (the transport sends only that,
   never the zone bytes). No optimistic update: the pending write clears
-  when 01 shows the flag 0, and the next 01 after confirmation logs
-  whether the warning cleared.
+  when 01 shows the flag 0 (logged); a confirmed reset whose next two 01s
+  (the first may predate it) still show the warning is logged as not
+  taken and dropped (`BusState::stale_reports`).
 - `setAircon` / `Handle::submit` return a `Plan`: writes plus an optional
   new `AppState`, applied together under the state lock (refused as a whole
   in listen-only mode or before Steady). `app_version` bumps on change.
@@ -417,8 +421,9 @@ control must not depend on the internet).
   window's end or when disabled: restores mode/fan/setpoint/MyZone/fresh
   air and zones, leaves on/off as is (whether the original turns the unit
   off is unverified). Climate control and MyAuto pause while it runs.
-- ductbridge settings API (`src/settings.rs`, for the web app): `GET
-  /ductbridge/settings` → `{"mySleepSaver":{…},"myFan":{…}}`; `GET
+- ductbridge settings API (`src/settings.rs`, for the web and companion
+  apps): `GET /ductbridge/settings` →
+  `{"mySleepSaver":{…},"myFan":{…},"diagnostics":{"missingHours":6}}`; `GET
   /ductbridge/setSettings?json={…}` merges the fields sent (unknown ones
   refused, all-or-nothing, range-checked) and replies `ack` plus the
   settings. Applied with `Handle::update_app` (no bus writes, so also in
@@ -456,6 +461,37 @@ control must not depend on the internet).
   transition is in progress. Saved/transition payloads are range-checked
   on load (invalid ones discarded).
 
+- Damper limits (`src/dampers.rs`, unverified, logs "unverified"): `GET
+  /ductbridge/setDampers?zone=N&min=A&max=B`, behind the login; never on
+  the open API (`setAircon` still refuses `minDamper`/`maxDamper`). Zone
+  1–number of zones (register 01), 0 ≤ min ≤ max ≤ 100 in steps of 5, a
+  constant zone's max never below its current max. Register boxes:
+  register 04 `[zone, min, max, 00, motion config, 00, 00]`, the motion
+  config echoed from the box's latest 04; the readings (motion state,
+  error flags, RF strength) are never echoed (`registers::damper_limits`;
+  refused without a valid 04, which the motion config must come from). Legacy: the same write becomes one command,
+  `setZoneData?zone=N&maxDamper=B&minDamper=A` (aa_interop `05-commands.md`),
+  the only damper command `is_forbidden` lets through (that exact shape).
+  Refused while the unit is offline. No write when the limits asked for
+  equal a pending write's (under `PENDING_TTL`), else (none pending) the
+  report; an older pending write may still be queued, so it is always
+  written then. Asking for the reported values thus undoes a queued change (legacy: the command is always sent and replaces the
+  queued one by key). No optimistic update: reply `ack` plus the
+  zone's limits as the box reports them; the pending write clears when 04
+  shows both values (logged); a confirmed write whose next two 04s
+  (the first may predate it) still lack them is logged as not taken and
+  dropped (`BusState::stale_reports`). The simulator applies both forms.
+- Zone sensor diagnostics (`src/diagnostics.rs`, `BusState::diagnostics`,
+  in memory since start): per zone, when the measured temperature (03)
+  and RF strength (04 byte 6) last changed, sensor fitted (03), clash and
+  low battery (04 error bits 0, 1); the last 20 flag changes with every
+  zone's temperature and RF strength; clash/low-battery changes logged at
+  info. A sensor zone with neither changing for `diagnostics.missingHours`
+  (default 6, 0.5–72) while another sensor zone's change is flagged "may
+  be missing" (warned once). `GET /ductbridge/diagnostics` (login): times
+  as seconds ago. Observed on the real box: a silent sensor shows as low
+  battery after about 9 minutes; a clash when two transmitters use the
+  same System ID and zone.
 - Sensor pairing (experimental, aa_interop register 12, issue 13): web
   app only (the box tells only the tablet when a sensor asks to pair, so
   phone `setZoneSensor` stays unsupported). `GET /ductbridge/pairing`
@@ -499,7 +535,9 @@ client writes carried over). The session then goes Steady and:
   drops it at once; unanswered → resent up to 3 times, then dropped. A
   write is confirmed when all its commands are. Installer-only settings
   (zone counts, constant zones, activation, PIN, dealer phone, dampers,
-  clock, schedules, systemID) can never be sent (`is_forbidden`).
+  clock, schedules, systemID) can never be sent (`is_forbidden`), except
+  the damper limits command from `/ductbridge/setDampers` in its exact
+  shape.
 - In the spec: `airconOnOff`, `mode`, `zoneSetting`. Observed working on
   the real box (it applied each and reported the new value): `fanSpeed`,
   `centralDesiredTemp`, `unitControlTempsSetting`, zone `desiredTemp`,
@@ -579,6 +617,12 @@ Each logs a line containing "unverified" when it acts.
   tablet's `getSystemData` info block and a `ductbridge-monitor` capture of
   register 02 with ductbridge's `unitType`, `activationCodeStatus`,
   `dbFWRevMajor/Minor` (INSTALL.md "Newer control boxes").
+- Damper limits: legacy `setZoneData?zone=N&maxDamper=B&minDamper=A` is
+  accepted and the next `getZoneData` shows both values (log line "damper
+  limits: zone N now reports …"); once it works, record it under "Tested
+  on the legacy box". Register boxes: the register 04 write (needs a
+  register box).
+- Sensor diagnostics: the "may be missing" time (6 h) on a real system.
 - Sensor pairing (register boxes, `src/pairing.rs`, web app Sensors tab):
   the box's register 12 request arrives while waiting, the attach write
   is accepted, and the zone's 03 then reports the sensor.
@@ -589,9 +633,39 @@ Each logs a line containing "unverified" when it acts.
 
 ## Companion app (`app/`)
 
-Flutter (3.50, `package:material_ui`), Android, iOS and Linux. Uses only
-the tablet API (`getSystemData`, `setAircon`, `runScene`, `setScene`, and
-`setMonitor`, which needs ductbridge 0.11). Scenes and Events screens (app
+Flutter (3.50, `package:material_ui`), Android, iOS and Linux. Uses the
+tablet API (`getSystemData`, `setAircon`, `runScene`, `setScene`,
+and `setMonitor`, which needs ductbridge 0.11; renames go through
+`setAircon` `system.name`, not `/setMySystem`, so ductbridge's
+"unverified endpoint" log line still shows the official app), plus
+ductbridge's own paths behind the web login (`state/admin.dart`,
+`DuctbridgeAdmin`): `POST /ductbridge/login` (JSON) → session cookie,
+kept with the username/password in the keystore (`SettingsStore.loadLogin`)
+and reused across starts; logged in again once on a 401 (one login in
+flight, shared by concurrent requests); a saved login refused with 401 is
+removed from the keystore and not retried until the user logs in
+(failures count towards ductbridge's lockout), a 429/409 is reported and
+retried later; a login is resent remotely only if home was demonstrably
+not reached (`UnreachableException.maybeSent`: false only for a refused /
+unroutable connection); a login still on its way at logout is ended
+(generation count); the login remembers the addresses it was used with
+(`Login.at`, home host:port / remote origin; a login saved before that
+counts for the current ones), and saving a new address asks "Keep" (the
+default: a renamed Pi or new IP) or "Forget" (another system: logs out,
+and the address is not saved if the keystore refuses) before it is sent
+there (`loginNeedsConfirm`); a refused login no longer shows as saved
+(its username is kept for the login screen); tuning forms are locked while saving; an unreachable ductbridge shows
+"Cannot reach ductbridge" with "Try again" (`AdminAuth.failed`), not a
+login prompt; a new login logs out
+the previous session; "forget" clears locally, then `POST
+/ductbridge/logout`s (2 s at most); at login,
+a non-JSON redirect/401/403 through Cloudflare is `AccessDeniedException`; `/ductbridge/auth` off/setup handled. A
+ductbridge 401 is told apart from Cloudflare's by its JSON body
+(`LoginRequiredException`). Settings screens: login, system name, Status
+(getSystemData + `/ductbridge/status`), Sensors (getSystemData +
+`/ductbridge/diagnostics`), Quiet night and Smart fan tuning
+(`/ductbridge/settings`/`setSettings`), Zone balancing
+(`/ductbridge/setDampers`, needs ductbridge 0.12). Scenes and Events screens (app
 bar) add, edit and delete them (`ui/scenes_screen.dart`,
 `ui/events_screen.dart`, shared `ui/schedule_widgets.dart`); editors only
 send the fields they edit and keep unknown ones (an existing event keeps

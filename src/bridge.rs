@@ -124,6 +124,12 @@ pub struct BusState {
     pub local: Option<crate::features::Local>,
     /// Wireless sensor pairing in progress (web app, register boxes).
     pub pairing: crate::pairing::Pairing,
+    /// Zone sensor diagnostics (in memory, since start).
+    pub diagnostics: crate::diagnostics::Diagnostics,
+    /// Confirmed damper and filter-reset writes (by submission) whose first
+    /// report after confirmation did not show them. That report may predate
+    /// the write, so only a second one counts as "not taken".
+    pub(crate) stale_reports: HashMap<RegKey, u64>,
     pub stats: Stats,
 }
 
@@ -176,6 +182,8 @@ fn reflects(write: &Record, read: &Record) -> bool {
         SystemStatus::REG => write.payload[..6] == read.payload[..6],
         // Filter reset: the filter flag.
         ZoneInfo::REG => write.payload[6] == read.payload[6],
+        // Damper limits: min and max.
+        ZoneConfig::REG => write.payload[1..3] == read.payload[1..3],
         ZoneState::REG => {
             write.payload[1] == read.payload[1] && write.payload[3] == read.payload[3]
         }
@@ -222,6 +230,8 @@ impl BusState {
             auto_fan_unsupported: false,
             local: None,
             pairing: crate::pairing::Pairing::default(),
+            diagnostics: crate::diagnostics::Diagnostics::default(),
+            stale_reports: HashMap::new(),
             stats: Stats::default(),
         }
     }
@@ -259,17 +269,62 @@ impl BusState {
             }
         }
         let key = key_of(&r);
-        // A confirmed filter reset: log what the box reports next (the
-        // reset is untested on hardware), then stop waiting either way.
-        if r.register == ZoneInfo::REG && self.pending.get(&key).is_some_and(|p| p.confirmed) {
-            if r.payload[6] == 0 {
-                log_info!("filter reset: the control box now reports the filter warning cleared");
-            } else {
-                log_warn!(
-                    "filter reset: the control box still reports the filter warning after the reset (unverified command)"
-                );
+        if self.unit == Some((r.unit_type, r.uid)) {
+            self.diagnostics
+                .observe(&r, now, self.app.diagnostics.missing_after());
+        }
+        // A confirmed filter reset (untested on hardware): log whether the
+        // box cleared the warning. As for damper limits below, the first
+        // report after confirmation may predate the write, so a warning
+        // still shown only counts the second time.
+        if r.register == ZoneInfo::REG {
+            if let Some(p) = self.pending.get(&key).filter(|p| p.confirmed) {
+                let seq = p.seq;
+                if r.payload[6] == 0 {
+                    log_info!(
+                        "filter reset: the control box now reports the filter warning cleared"
+                    );
+                    self.stale_reports.remove(&key);
+                    self.pending.remove(&key);
+                } else if self.stale_reports.get(&key) == Some(&seq) {
+                    log_warn!(
+                        "filter reset: the control box still reports the filter warning after the reset (unverified command)"
+                    );
+                    self.stale_reports.remove(&key);
+                    self.pending.remove(&key);
+                } else {
+                    self.stale_reports.insert(key, seq);
+                }
             }
-            self.pending.remove(&key);
+        }
+        // Confirmed damper limits (untested on hardware): log whether the
+        // box took them. The first report after confirmation may predate
+        // the write (same reply), so a mismatch only counts the second
+        // time; a match is cleared by the generic check below.
+        if r.register == ZoneConfig::REG {
+            if let Some(p) = self.pending.get(&key).filter(|p| p.confirmed) {
+                let (zone, want, seq) = (r.payload[0], p.record.payload, p.seq);
+                if want[1..3] == r.payload[1..3] {
+                    log_info!(
+                        "damper limits: zone {zone} now reports min {} max {}",
+                        r.payload[1],
+                        r.payload[2]
+                    );
+                    self.stale_reports.remove(&key);
+                } else if self.stale_reports.get(&key) == Some(&seq) {
+                    log_warn!(
+                        "damper limits: zone {zone} still reports min {} max {} after asking for min {} max {} (unverified command)",
+                        r.payload[1],
+                        r.payload[2],
+                        want[1],
+                        want[2]
+                    );
+                    self.stale_reports.remove(&key);
+                    self.pending.remove(&key);
+                } else {
+                    self.stale_reports.insert(key, seq);
+                }
+            }
         }
         // A report before our write was confirmed may be stale (or the
         // write may still be queued), so only a confirmed write is cleared.
@@ -442,6 +497,19 @@ impl Handle {
             lock(&self.state).pairing = n;
         }
         Ok(())
+    }
+
+    /// Change a zone's damper limits (see [`crate::dampers`]).
+    pub fn set_dampers(&self, zone: u8, min: u8, max: u8, now: Instant) -> Result<(), String> {
+        self.submit(now, |st| crate::dampers::plan(st, zone, min, max, now))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Zone sensor diagnostics for `GET /ductbridge/diagnostics`.
+    pub fn diagnostics(&self, now: Instant) -> serde_json::Value {
+        let st = lock(&self.state);
+        st.diagnostics
+            .to_json(now, st.app.diagnostics.missing_after())
     }
 
     /// Stop any pairing in progress.
@@ -947,14 +1015,52 @@ mod tests {
         st.pending.insert(key, pending(false));
         assert!(st.observe(warn, t));
         assert!(st.pending.contains_key(&key));
-        // Confirmed, but the box still reports the warning: logged, done.
+        // Confirmed, but the first report still shows the warning: it may
+        // predate the reset, so still waiting; the second: logged, done.
         st.pending.insert(key, pending(true));
+        assert!(st.observe(warn, t));
+        assert!(st.pending.contains_key(&key));
         assert!(st.observe(warn, t));
         assert!(!st.pending.contains_key(&key));
         // Confirmed and cleared.
         st.pending.insert(key, pending(true));
         assert!(st.observe(Record::parse("0703abcde0120020101000000").unwrap(), t));
         assert!(!st.pending.contains_key(&key));
+    }
+
+    #[test]
+    fn a_confirmed_damper_write_waits_out_a_stale_report() {
+        let t = Instant::now();
+        let mut st = BusState::new(TxMode::Active);
+        let old = Record::parse("0703abcde0402006400020000").unwrap();
+        let write = crate::registers::damper_limits(&old, 10, 90).unwrap();
+        let key = key_of(&write);
+        let pending = |seq| Pending {
+            record: write,
+            seq,
+            accepted: t,
+            confirmed: true,
+        };
+        // The reply confirming the write still carries the old limits:
+        // kept, not reported as "not taken".
+        st.pending.insert(key, pending(1));
+        assert!(st.observe(old, t));
+        assert!(st.pending.contains_key(&key));
+        // The new limits: cleared.
+        assert!(st.observe(Record::parse("0703abcde04020a5a00020000").unwrap(), t));
+        assert!(!st.pending.contains_key(&key));
+        assert!(st.stale_reports.is_empty());
+        // Two reports without them: not taken, given up.
+        st.pending.insert(key, pending(2));
+        assert!(st.observe(old, t));
+        assert!(st.pending.contains_key(&key));
+        assert!(st.observe(old, t));
+        assert!(!st.pending.contains_key(&key));
+        // A newer submission starts counting afresh.
+        st.pending.insert(key, pending(3));
+        st.stale_reports.insert(key, 2);
+        assert!(st.observe(old, t));
+        assert!(st.pending.contains_key(&key));
     }
 
     #[test]

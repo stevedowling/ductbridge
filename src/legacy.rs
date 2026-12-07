@@ -309,7 +309,28 @@ pub fn is_forbidden(payload: &str) -> bool {
         // Only the two documented set commands (and polls) are ever sent.
         return !p.starts_with("get");
     }
-    FORBIDDEN.iter().any(|f| p.contains(f))
+    !is_damper_limits(&p) && FORBIDDEN.iter().any(|f| p.contains(f))
+}
+
+/// Exactly `setzonedata?zone=N&maxdamper=B&mindamper=A` (lowercased),
+/// numbers only: the damper limits command, the one installer setting
+/// that may be sent (from the logged-in `/ductbridge/setDampers`).
+fn is_damper_limits(p: &str) -> bool {
+    let Some(rest) = p.strip_prefix("setzonedata?zone=") else {
+        return false;
+    };
+    let num = |s: &str| !s.is_empty() && s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = rest.split('&');
+    let ok = parts.next().is_some_and(num)
+        && parts
+            .next()
+            .and_then(|s| s.strip_prefix("maxdamper="))
+            .is_some_and(num)
+        && parts
+            .next()
+            .and_then(|s| s.strip_prefix("mindamper="))
+            .is_some_and(num);
+    ok && parts.next().is_none()
 }
 
 fn fmt_temp(wire: u8) -> String {
@@ -392,6 +413,28 @@ pub fn commands_for(w: &Record, current: Option<&Record>) -> Result<Vec<Command>
             out.push(Command::new(
                 "sys.filterCleanWarning",
                 "setSystemData?filterCleanWarning=0".into(),
+            ));
+        }
+        // Damper limits (logged-in `/ductbridge/setDampers` only): one
+        // command with both values, as in aa_interop `05-commands.md`.
+        // Unverified on hardware. The other bytes are never sent.
+        0x04 => {
+            let n = p[0];
+            if !(1..=MAX_ZONES).contains(&n) {
+                return Err(format!("zone {n} out of range"));
+            }
+            if p[1] > p[2] || p[2] > 100 {
+                return Err(format!(
+                    "zone {n} damper limits {}–{} out of range",
+                    p[1], p[2]
+                ));
+            }
+            // Always sent, even when it matches the last report: the plan
+            // already skips real no-ops, and this one may undo a queued
+            // change (same key, so it replaces it).
+            out.push(Command::new(
+                format!("zone{n}.dampers"),
+                format!("setZoneData?zone={n}&maxDamper={}&minDamper={}", p[2], p[1]),
             ));
         }
         r => return Err(format!("register {r:02x} has no legacy command")),
@@ -841,12 +884,45 @@ pub(crate) mod tests {
         }
         // Registers without a legacy command are rejected, not guessed.
         let w = Record {
-            register: 0x04,
+            register: 0x0a,
             ..status([1, 0, 0, 0, 0, 0, 0])
         };
         assert!(commands_for(&w, None).is_err());
         // Out-of-range setpoint.
         assert!(commands_for(&status([1, 1, 1, 20, 0, 0, 0]), None).is_err());
+    }
+
+    #[test]
+    fn damper_limits_are_one_command_and_the_only_damper_shape_allowed() {
+        let cur = parse(&zone(2, 1, "22.0", "26.2", 20), UNIT, &HashMap::new())[1];
+        assert_eq!(cur.register, 0x04);
+        let w = |min: u8, max: u8| Record {
+            dest: 0x01,
+            payload: [2, min, max, 0, 0, 0, 0],
+            ..cur
+        };
+        let c = commands_for(&w(10, 90), Some(&cur)).unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].payload, "setZoneData?zone=2&maxDamper=90&minDamper=10");
+        assert!(!c[0].verified(), "logged as unverified");
+        // Same as reported: still sent (it may undo a queued change).
+        let same = Record { dest: 0x01, ..cur };
+        assert_eq!(commands_for(&same, Some(&cur)).unwrap().len(), 1);
+        // Min above max, max above 100: refused.
+        assert!(commands_for(&w(60, 50), Some(&cur)).is_err());
+        assert!(commands_for(&w(0, 105), Some(&cur)).is_err());
+        // Only that exact shape gets past the installer-settings policy.
+        assert!(!is_forbidden(
+            "setZoneData?zone=10&maxDamper=100&minDamper=0"
+        ));
+        for p in [
+            "setZoneData?zone=2&minDamper=10&maxDamper=90",
+            "setZoneData?zone=2&maxDamper=90&minDamper=10&numberOfZones=4",
+            "setZoneData?zone=2&maxDamper=90&minDamper=x",
+            "setSystemData?zone=2&maxDamper=90&minDamper=10",
+        ] {
+            assert!(is_forbidden(p), "{p}");
+        }
     }
 
     fn tw(r: Record, tag: u64) -> TaggedWrite {

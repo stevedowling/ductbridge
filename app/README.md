@@ -4,8 +4,10 @@ A companion app for phones, tablets and Linux desktops that controls a
 ductbridge. Built with Flutter: Android, iOS and Linux from one code base.
 
 It uses ductbridge's tablet API (port 2025), the same requests the official
-apps and Home Assistant make. Editing events needs ductbridge 0.11 or later
-(`/setMonitor`); everything else works with older versions.
+apps and Home Assistant make, plus ductbridge's own settings behind its web
+app's login. Editing events needs ductbridge 0.11 or later (`/setMonitor`);
+zone balancing and the sensor history need 0.12; everything else works with
+older versions.
 
 ## What it does
 
@@ -27,6 +29,29 @@ apps and Home Assistant make. Editing events needs ductbridge 0.11 or later
   on or off from the list. Triggers and actions set in another app are kept
   but ductbridge does not act on them (the editor says so).
 - Filter reminder with reset, and the unit's error code.
+- Settings:
+  - **ductbridge login**: the same username and password as ductbridge's
+    web app, kept in the platform keystore. Needed for the settings below
+    (each says "Log in to ductbridge to change this" until then). If no
+    login is set up yet, set one up in the web app first; with
+    `web_auth = off` nothing is asked.
+  - **System name** (`setAircon` `system.name`).
+  - **Status**: control box firmware, unit type, activation (a warning when
+    an activation code is set), wireless System ID, zones, constant zones,
+    error code; with the login also ductbridge's version, the transport
+    (older XML box or newer register box), session and unit id.
+  - **Sensors**: each zone's temperature, signal strength, low battery and
+    sensor clash. With the login: how long since a reading changed, "sensor
+    may be missing", and the last 20 sensor events.
+  - **Quiet night** (MySleep\$aver): window, night mode (fan only or low
+    fan), cool enough, too warm, minimum minutes between switches, and per
+    room: ignore, or its own margins.
+  - **Smart fan tuning** (MyFan): the speed thresholds, with reset to
+    defaults.
+  - **Zone balancing**: each zone's damper limits (min/max, 5 % steps), an
+    installer setting. A constant zone's maximum can only be raised. The
+    values shown are what the control box reports; a change shows once
+    the box has taken it.
 
 Changes show at once and are confirmed by the next poll (every 4 s while the
 app is open; polling stops in the background). If the control box does not
@@ -51,6 +76,16 @@ resent through Cloudflare (it carries absolute values, so twice is
 harmless); a scene is not.
 
 ## Security
+
+- ductbridge's own settings sit behind its web login. The app logs in with
+  `POST /ductbridge/login`. The username, password and session cookie are
+  kept in the platform keystore (as the service token) and sent only to
+  ductbridge (home address or the Cloudflare address); the session is
+  reused across app starts. The app logs in again when the session has
+  expired, but never retries a login ductbridge refused (each failure
+  counts towards its lockout, which would also lock out the web app):
+  log in again in Settings. "Forget the login" ends the session on
+  ductbridge too; "Forget this ductbridge" also forgets the login.
 
 - ductbridge's tablet API is plain HTTP with no login, as the original
   tablet's was. For the home connection the app refuses any address that is

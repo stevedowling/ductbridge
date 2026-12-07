@@ -504,10 +504,17 @@ mod tests {
         let page = web.route(&get("/ductbridge/", ""), now, api);
         assert_eq!(page.status, 200);
         assert!(page.content_type.starts_with("text/html"));
-        assert_eq!(
-            web.route(&get("/ductbridge/settings", ""), now, api).status,
-            401
-        );
+        for p in [
+            "/ductbridge/settings",
+            "/ductbridge/setDampers",
+            "/ductbridge/diagnostics",
+        ] {
+            assert_eq!(
+                web.route(&get(p, "zone=1&min=0&max=100"), now, api).status,
+                401,
+                "{p}"
+            );
+        }
         // Weak input is refused.
         let r = web.route(
             &post(

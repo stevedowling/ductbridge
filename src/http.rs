@@ -229,6 +229,28 @@ pub fn route(
             body["pairing"] = handle.pairing_status(now);
             (200, body.to_string())
         }
+        "/ductbridge/diagnostics" => (200, handle.diagnostics(Instant::now()).to_string()),
+        "/ductbridge/setDampers" => {
+            // Out of u8 range → 255, which every check refuses with its
+            // own range message.
+            let num = |k: &str| {
+                api::query_param(&req.query, k)
+                    .and_then(|v| v.trim().parse::<i64>().ok())
+                    .map(|n| u8::try_from(n).unwrap_or(u8::MAX))
+            };
+            let r = match (num("zone"), num("min"), num("max")) {
+                (Some(z), Some(min), Some(max)) => handle.set_dampers(z, min, max, Instant::now()),
+                _ => Err("zone, min and max are required (numbers)".into()),
+            };
+            if let Err(e) = &r {
+                log_warn!("setDampers refused: {e}");
+            }
+            let mut body = api::ack("setDampers", &r);
+            if let Some(z) = num("zone").filter(|z| (1..=crate::registers::MAX_ZONES).contains(z)) {
+                body["zone"] = crate::dampers::zone_json(&handle.snapshot(), z);
+            }
+            (200, body.to_string())
+        }
         "/ductbridge/status" => {
             let st = handle.snapshot();
             let body = json!({
@@ -584,6 +606,52 @@ mod tests {
         assert_eq!(d["ack"], false, "nothing found yet: {d}");
         let (_, d) = get(addr, "/ductbridge/pairCancel");
         assert_eq!(d["pairing"]["state"], "idle", "{d}");
+        // Damper limits: logged-in endpoint only, checked, no optimistic
+        // update; the open API still refuses them.
+        let (_, d) = get(
+            addr,
+            r#"/setAircon?json={"ac1":{"zones":{"z01":{"maxDamper":90}}}}"#,
+        );
+        assert_eq!(d["ack"], false, "{d}");
+        // Out-of-range numbers get the range message, not "numbers".
+        for q in ["zone=1&min=0&max=300", "zone=1&min=-5&max=100"] {
+            let (_, d) = get(addr, &format!("/ductbridge/setDampers?{q}"));
+            assert!(
+                d["reason"].as_str().unwrap().contains("steps of 5"),
+                "{q}: {d}"
+            );
+        }
+        for q in [
+            "zone=2&min=0&max=100",
+            "zone=1&min=10",
+            "zone=1&min=10&max=92",
+        ] {
+            let (_, d) = get(addr, &format!("/ductbridge/setDampers?{q}"));
+            assert_eq!(d["ack"], false, "{q}: {d}");
+        }
+        let (_, d) = get(addr, "/ductbridge/setDampers?zone=1&min=10&max=90");
+        assert_eq!(d["ack"], true, "{d}");
+        assert_eq!(
+            d["zone"],
+            json!({"zone": 1, "minDamper": 0, "maxDamper": 100})
+        );
+        let mut sent = String::new();
+        for _ in 0..10 {
+            let out = b.on_bytes(&encode("Ping"), t).unwrap_or_default();
+            sent.push_str(&String::from_utf8_lossy(&out));
+            if sent.contains("0701abcde04010a5a00000000") {
+                break;
+            }
+            if out.starts_with(b"<U>setCAN") {
+                b.on_bytes(&encode("getCAN 1 "), t);
+            }
+        }
+        assert!(sent.contains("0701abcde04010a5a00000000"), "{sent}");
+        // Sensor diagnostics.
+        let (status, d) = get(addr, "/ductbridge/diagnostics");
+        assert_eq!(status, 200);
+        assert_eq!(d["zones"]["1"]["sensor"], false, "{d}");
+        assert_eq!(d["missingAfterHours"], 6.0);
     }
 
     #[test]

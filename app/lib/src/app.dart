@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'api/client.dart';
 import 'api/endpoint.dart';
 import 'api/failover.dart';
+import 'state/admin.dart';
 import 'state/controller.dart';
 import 'state/store.dart';
 import 'ui/connect_screen.dart';
@@ -54,6 +55,7 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
   bool _loaded = false;
   ConnectionSettings _settings = const ConnectionSettings();
   AirconController? _controller;
+  DuctbridgeAdmin? _admin;
 
   @override
   void initState() {
@@ -79,15 +81,19 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
   @override
   void dispose() {
     _controller?.dispose();
+    _admin?.dispose();
     super.dispose();
   }
 
   void _use(ConnectionSettings s) {
     _controller?.dispose();
+    _admin?.dispose();
     _settings = s;
-    _controller = s.isEmpty
+    final api = s.isEmpty ? null : apiFor(s, widget.clientFactory);
+    _controller = api == null ? null : AirconController(api);
+    _admin = api == null
         ? null
-        : AirconController(apiFor(s, widget.clientFactory));
+        : DuctbridgeAdmin(api, widget.store, addresses: addressesOf(s));
   }
 
   void _apply(ConnectionSettings s) {
@@ -96,12 +102,82 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
     _navigator.currentState?.popUntil((r) => r.isFirst);
   }
 
+  /// Before the saved ductbridge login is used with a new address [e]
+  /// (a renamed Pi, a new IP, another tunnel... or another system), asks
+  /// whether to keep it there. Returns an error if the login could not be
+  /// forgotten (then [e] is not saved), else null.
+  Future<String?> _confirmLogin(Endpoint e) async {
+    Login? login;
+    try {
+      login = await widget.store.loadLogin();
+    } on Object {
+      return null;
+    }
+    final address = addressOf(e);
+    if (login == null || !loginNeedsConfirm(login, _settings, address)) {
+      return null;
+    }
+    final context = _navigator.currentContext;
+    final keep = context == null || !context.mounted
+        ? true
+        : await showDialog<bool>(
+                context: context,
+                builder: (c) => AlertDialog(
+                  title: const Text('Keep the ductbridge login?'),
+                  content: Text(
+                    'You have a saved ductbridge login for ${login!.user}. '
+                    'Use it with $address too? Choose Forget if this is a '
+                    'different system.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(c).pop(false),
+                      child: const Text('Forget'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.of(c).pop(true),
+                      child: const Text('Keep'),
+                    ),
+                  ],
+                ),
+              ) ??
+              true;
+    if (keep) {
+      final known = login.at.isEmpty ? addressesOf(_settings) : login.at;
+      try {
+        await widget.store.saveLogin(login.withAddresses({...known, address}));
+      } on SecretStoreException {
+        // Not recorded: asked again next time.
+      }
+      return null;
+    }
+    final admin = _admin;
+    if (admin != null) return admin.logOut();
+    try {
+      await widget.store.saveLogin(null);
+    } on SecretStoreException catch (x) {
+      return x.message;
+    }
+    return null;
+  }
+
   Future<void> _saveHome(LocalEndpoint e) async {
+    final error = await _confirmLogin(e);
+    if (error != null) {
+      final context = _navigator.currentContext;
+      if (context != null && context.mounted) {
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text(error)));
+      }
+      return;
+    }
     await widget.store.saveHome(e);
     _apply(_settings.withHome(e));
   }
 
   Future<String?> _saveRemote(AccessEndpoint e) async {
+    final error = await _confirmLogin(e);
+    if (error != null) return error;
     try {
       await widget.store.saveRemote(e);
     } on SecretStoreException catch (x) {
@@ -122,8 +198,12 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
   }
 
   Future<String?> _forget() async {
+    // Forgets the login and ends ductbridge's session too (best effort,
+    // 2 s at most), while the session cookie is still known.
+    await _admin?.logOut();
     try {
       await widget.store.saveRemote(null);
+      await widget.store.saveLogin(null);
     } on SecretStoreException catch (x) {
       return x.message;
     }
@@ -159,11 +239,13 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
 
   void _openSettings() {
     final c = _controller;
-    if (c == null) return;
+    final a = _admin;
+    if (c == null || a == null) return;
     _push(
       (_) => SettingsScreen(
         settings: _settings,
         controller: c,
+        admin: a,
         onForget: _forget,
         onEditHome: _openHome,
         onEditRemote: _openRemote,
