@@ -229,8 +229,13 @@ class SettingsScreen extends StatelessWidget {
 }
 
 /// A lock while ductbridge's login is still needed, else a chevron.
-Widget _lock(DuctbridgeAdmin admin) =>
-    Icon(admin.ready ? Icons.chevron_right : Icons.lock_outline);
+/// A lock unless the settings can be used (or a saved login, not yet
+/// checked, probably can).
+Widget _lock(DuctbridgeAdmin admin) => Icon(
+  admin.ready || (admin.auth == AdminAuth.unknown && admin.user != null)
+      ? Icons.chevron_right
+      : Icons.lock_outline,
+);
 
 class _Header extends StatelessWidget {
   const _Header(this.title);

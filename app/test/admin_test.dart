@@ -283,6 +283,48 @@ void main() {
       expect(fake.sessions, {'s2'});
     });
 
+    test('logging out right after start ends the saved session', () async {
+      final fake = FakeDuctbridge()..sessions.add('s9');
+      final store = MemorySettingsStore()
+        ..login = const Login(
+          'me',
+          'correct horse',
+          session: 'ductbridge_session=s9',
+        );
+      // No check or request first (Settings → Forget).
+      expect(await DuctbridgeAdmin(clientFor(fake), store).logOut(), isNull);
+      expect(fake.sessions, isEmpty);
+      expect(store.login, isNull);
+    });
+
+    test('a late 401 reuses a session another request just opened', () async {
+      final fake = FakeDuctbridge();
+      final store = MemorySettingsStore()
+        ..login = const Login(
+          'me',
+          'correct horse',
+          session: 'ductbridge_session=gone',
+        );
+      final a = DuctbridgeAdmin(clientFor(fake), store);
+      await a.status();
+      expect(fake.logins, 1);
+      // A request still holding the expired cookie... simulated by
+      // ductbridge forgetting it after the other request logged in.
+      fake.sessions.clear();
+      await Future.wait([a.status(), a.diagnostics()]);
+      expect(fake.logins, 2);
+    });
+
+    test('the saved login is known without a check', () async {
+      final store = MemorySettingsStore()
+        ..login = const Login('me', 'correct horse');
+      final a = DuctbridgeAdmin(clientFor(FakeDuctbridge()), store);
+      var told = false;
+      a.addListener(() => told = true);
+      await pumpEventQueue();
+      expect((a.user, a.auth, told), ('me', AdminAuth.unknown, true));
+    });
+
     test('logging out while ductbridge is unreachable', () async {
       final fake = FakeDuctbridge();
       final store = MemorySettingsStore();

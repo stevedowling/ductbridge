@@ -41,7 +41,10 @@ const needLoginText = 'Log in to ductbridge to change this';
 /// lockout, which would also lock out the web app). The same login works
 /// over either connection.
 class DuctbridgeAdmin extends ChangeNotifier {
-  DuctbridgeAdmin(this.api, this.store);
+  DuctbridgeAdmin(this.api, this.store) {
+    // Loaded at once (no network), so Settings can show the saved login.
+    unawaited(_loadLogin());
+  }
 
   final AirconApi api;
   final SettingsStore store;
@@ -86,6 +89,7 @@ class DuctbridgeAdmin extends ChangeNotifier {
       _login = null;
     }
     _cookie ??= _login?.session;
+    if (!_disposed && _login != null) notifyListeners();
   }
 
   void _set(AdminAuth a, [String? message]) {
@@ -173,6 +177,7 @@ class DuctbridgeAdmin extends ChangeNotifier {
   /// ductbridge (best effort, at most [logoutWait]). Returns an error, or
   /// null.
   Future<String?> logOut() async {
+    await _loadLogin();
     final c = _cookie;
     _cookie = null;
     String? error;
@@ -234,11 +239,12 @@ class DuctbridgeAdmin extends ChangeNotifier {
     Object? jsonParam,
   }) async {
     await _loadLogin();
+    String? sent;
     Future<Object?> send() => api.ductbridgeGet(
       path,
       query: query,
       jsonParam: jsonParam,
-      cookie: _cookie,
+      cookie: sent = _cookie,
     );
     if (_cookie == null && _auth != AdminAuth.off && _login != null) {
       await _relogin();
@@ -250,7 +256,9 @@ class DuctbridgeAdmin extends ChangeNotifier {
       if (_auth == AdminAuth.setup) {
         throw const LoginRequiredException(_setupText);
       }
-      await _relogin();
+      // Another request may have logged in again meanwhile: then just
+      // retry with its session instead of opening yet another.
+      if (_cookie == null || _cookie == sent) await _relogin();
       r = await send();
     }
     if (r is! Map<String, Object?>) {

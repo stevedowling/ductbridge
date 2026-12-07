@@ -4,14 +4,17 @@
 //! `minDamper`/`maxDamper` stay refused. Untested on hardware: every
 //! request logs "unverified".
 //!
-//! - Register boxes: register 04 with bytes 1–2 = min/max, every other byte
-//!   echoed from the box's latest 04 ([`crate::registers::damper_limits`]).
+//! - Register boxes: register 04 `[zone, min, max, 00, motion config, 00,
+//!   00]`, the motion config echoed from the box's latest 04; its readings
+//!   (motion state, error flags, RF strength) are never echoed
+//!   ([`crate::registers::damper_limits`]).
 //! - Legacy boxes: the same write becomes one command,
 //!   `setZoneData?zone=N&maxDamper=B&minDamper=A` ([`crate::legacy`]).
 //!
 //! No optimistic update: `getSystemData` shows the new values once the box
-//! reports them, and the next report after the write is confirmed logs
-//! whether it took (see `BusState::observe`).
+//! reports them. Once the write is confirmed, a report showing the limits
+//! logs that they took; two reports without them (the first may predate
+//! the write) log that they did not (see `BusState::observe`).
 
 use std::time::Instant;
 
