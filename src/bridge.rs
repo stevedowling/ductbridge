@@ -126,10 +126,10 @@ pub struct BusState {
     pub pairing: crate::pairing::Pairing,
     /// Zone sensor diagnostics (in memory, since start).
     pub diagnostics: crate::diagnostics::Diagnostics,
-    /// Confirmed damper writes (by submission) whose first report after
-    /// confirmation did not show the new limits. That report may predate
+    /// Confirmed damper and filter-reset writes (by submission) whose first
+    /// report after confirmation did not show them. That report may predate
     /// the write, so only a second one counts as "not taken".
-    pub(crate) damper_stale: HashMap<RegKey, u64>,
+    pub(crate) stale_reports: HashMap<RegKey, u64>,
     pub stats: Stats,
 }
 
@@ -231,7 +231,7 @@ impl BusState {
             local: None,
             pairing: crate::pairing::Pairing::default(),
             diagnostics: crate::diagnostics::Diagnostics::default(),
-            damper_stale: HashMap::new(),
+            stale_reports: HashMap::new(),
             stats: Stats::default(),
         }
     }
@@ -273,17 +273,29 @@ impl BusState {
             self.diagnostics
                 .observe(&r, now, self.app.diagnostics.missing_after());
         }
-        // A confirmed filter reset: log what the box reports next (the
-        // reset is untested on hardware), then stop waiting either way.
-        if r.register == ZoneInfo::REG && self.pending.get(&key).is_some_and(|p| p.confirmed) {
-            if r.payload[6] == 0 {
-                log_info!("filter reset: the control box now reports the filter warning cleared");
-            } else {
-                log_warn!(
-                    "filter reset: the control box still reports the filter warning after the reset (unverified command)"
-                );
+        // A confirmed filter reset (untested on hardware): log whether the
+        // box cleared the warning. As for damper limits below, the first
+        // report after confirmation may predate the write, so a warning
+        // still shown only counts the second time.
+        if r.register == ZoneInfo::REG {
+            if let Some(p) = self.pending.get(&key).filter(|p| p.confirmed) {
+                let seq = p.seq;
+                if r.payload[6] == 0 {
+                    log_info!(
+                        "filter reset: the control box now reports the filter warning cleared"
+                    );
+                    self.stale_reports.remove(&key);
+                    self.pending.remove(&key);
+                } else if self.stale_reports.get(&key) == Some(&seq) {
+                    log_warn!(
+                        "filter reset: the control box still reports the filter warning after the reset (unverified command)"
+                    );
+                    self.stale_reports.remove(&key);
+                    self.pending.remove(&key);
+                } else {
+                    self.stale_reports.insert(key, seq);
+                }
             }
-            self.pending.remove(&key);
         }
         // Confirmed damper limits (untested on hardware): log whether the
         // box took them. The first report after confirmation may predate
@@ -298,8 +310,8 @@ impl BusState {
                         r.payload[1],
                         r.payload[2]
                     );
-                    self.damper_stale.remove(&key);
-                } else if self.damper_stale.get(&key) == Some(&seq) {
+                    self.stale_reports.remove(&key);
+                } else if self.stale_reports.get(&key) == Some(&seq) {
                     log_warn!(
                         "damper limits: zone {zone} still reports min {} max {} after asking for min {} max {} (unverified command)",
                         r.payload[1],
@@ -307,10 +319,10 @@ impl BusState {
                         want[1],
                         want[2]
                     );
-                    self.damper_stale.remove(&key);
+                    self.stale_reports.remove(&key);
                     self.pending.remove(&key);
                 } else {
-                    self.damper_stale.insert(key, seq);
+                    self.stale_reports.insert(key, seq);
                 }
             }
         }
@@ -1003,8 +1015,11 @@ mod tests {
         st.pending.insert(key, pending(false));
         assert!(st.observe(warn, t));
         assert!(st.pending.contains_key(&key));
-        // Confirmed, but the box still reports the warning: logged, done.
+        // Confirmed, but the first report still shows the warning: it may
+        // predate the reset, so still waiting; the second: logged, done.
         st.pending.insert(key, pending(true));
+        assert!(st.observe(warn, t));
+        assert!(st.pending.contains_key(&key));
         assert!(st.observe(warn, t));
         assert!(!st.pending.contains_key(&key));
         // Confirmed and cleared.
@@ -1034,7 +1049,7 @@ mod tests {
         // The new limits: cleared.
         assert!(st.observe(Record::parse("0703abcde04020a5a00020000").unwrap(), t));
         assert!(!st.pending.contains_key(&key));
-        assert!(st.damper_stale.is_empty());
+        assert!(st.stale_reports.is_empty());
         // Two reports without them: not taken, given up.
         st.pending.insert(key, pending(2));
         assert!(st.observe(old, t));
@@ -1043,7 +1058,7 @@ mod tests {
         assert!(!st.pending.contains_key(&key));
         // A newer submission starts counting afresh.
         st.pending.insert(key, pending(3));
-        st.damper_stale.insert(key, 2);
+        st.stale_reports.insert(key, 2);
         assert!(st.observe(old, t));
         assert!(st.pending.contains_key(&key));
     }

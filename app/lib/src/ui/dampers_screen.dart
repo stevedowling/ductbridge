@@ -216,6 +216,15 @@ class _ZoneLimitsState extends State<_ZoneLimits> {
                   },
             onChangeEnd: _busy ? null : _send,
           ),
+          if (z.minDamper > z.maxDamper)
+            Text(
+              'The control box reports min ${z.minDamper} % above max '
+              '${z.maxDamper} %. Changing either end sets both, with the '
+              'min at most the max.',
+              style: text.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
           if (_asked != null)
             Text(
               'Asked for ${_asked!.start.round()}–${_asked!.end.round()} %; '

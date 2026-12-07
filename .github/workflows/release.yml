@@ -24,6 +24,9 @@ permissions:
 jobs:
   ci:
     uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      checks: read # ci.yml's changes job
 
   release:
     needs: ci

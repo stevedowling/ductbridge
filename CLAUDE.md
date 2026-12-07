@@ -65,7 +65,8 @@ src/bin/ductbridge.rs           bus daemon (opens port, reconnects, runs bridge)
 src/bin/ductbridge-monitor.rs   listen-only bus monitor (never transmits)
 packaging/        systemd unit, example config, INSTALL.md, pitest.py (on-Pi checks)
 app/              Flutter companion app (Android, iOS, Linux); see app/README.md
-.github/workflows/ci.yml        fmt, clippy, test, aarch64 cross-build (PRs; called on main)
+.github/workflows/ci.yml        fmt, clippy, test, aarch64 cross-build (PRs; called on main);
+                                a Markdown-only push to a PR skips it if the last commit passed
 .github/workflows/app.yml       app: format, analyze, test; Linux, APK, iOS builds (app PRs)
 .github/workflows/release.yml   merge to main: ci.yml, then tag v<Cargo version> + release if new
 .github/workflows/app-release.yml  merge to main touching app/: app.yml, then app-v<pubspec> release
@@ -227,8 +228,9 @@ PyPI client. Behaviour worth knowing:
   aa_interop `04-registers.md`); legacy boxes get
   `setSystemData?filterCleanWarning=0` (the transport sends only that,
   never the zone bytes). No optimistic update: the pending write clears
-  when 01 shows the flag 0, and the next 01 after confirmation logs
-  whether the warning cleared.
+  when 01 shows the flag 0 (logged); a confirmed reset whose next two 01s
+  (the first may predate it) still show the warning is logged as not
+  taken and dropped (`BusState::stale_reports`).
 - `setAircon` / `Handle::submit` return a `Plan`: writes plus an optional
   new `AppState`, applied together under the state lock (refused as a whole
   in listen-only mode or before Steady). `app_version` bumps on change.
@@ -478,7 +480,7 @@ control must not depend on the internet).
   zone's limits as the box reports them; the pending write clears when 04
   shows both values (logged); a confirmed write whose next two 04s
   (the first may predate it) still lack them is logged as not taken and
-  dropped (`BusState::damper_stale`). The simulator applies both forms.
+  dropped (`BusState::stale_reports`). The simulator applies both forms.
 - Zone sensor diagnostics (`src/diagnostics.rs`, `BusState::diagnostics`,
   in memory since start): per zone, when the measured temperature (03)
   and RF strength (04 byte 6) last changed, sensor fitted (03), clash and
@@ -646,9 +648,13 @@ removed from the keystore and not retried until the user logs in
 retried later; a login is resent remotely only if home was demonstrably
 not reached (`UnreachableException.maybeSent`: false only for a refused /
 unroutable connection); a login still on its way at logout is ended
-(generation count); saving a different home address or remote origin
-(not a new token, not a first address) logs out and forgets the login
-(`replacesDuctbridge`); tuning forms are locked while saving; an unreachable ductbridge shows
+(generation count); the login remembers the addresses it was used with
+(`Login.at`, home host:port / remote origin; a login saved before that
+counts for the current ones), and saving a new address asks "Keep" (the
+default: a renamed Pi or new IP) or "Forget" (another system: logs out,
+and the address is not saved if the keystore refuses) before it is sent
+there (`loginNeedsConfirm`); a refused login no longer shows as saved
+(its username is kept for the login screen); tuning forms are locked while saving; an unreachable ductbridge shows
 "Cannot reach ductbridge" with "Try again" (`AdminAuth.failed`), not a
 login prompt; a new login logs out
 the previous session; "forget" clears locally, then `POST

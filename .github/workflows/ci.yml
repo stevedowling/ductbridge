@@ -1,7 +1,8 @@
 name: CI
 
 # Pull requests only; on main this runs inside release.yml (one run per
-# merge, not two). Docs-only and app-only changes skip it.
+# merge, not two). Docs-only and app-only changes skip it, and so does a
+# Markdown-only push to a pull request (see the changes job).
 on:
   pull_request:
     paths-ignore: ["app/**", ".github/workflows/app.yml", "**.md"]
@@ -19,7 +20,45 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    # Path filters on a pull request look at the whole PR, so a push that
+    # only changes Markdown would still run everything. Such a push skips
+    # the jobs below (skipped counts as passed), but only when every check
+    # on the previous commit passed: otherwise they run, so the PR never
+    # turns green on code that did not pass.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      docs_only: ${{ steps.check.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request' && github.event.action == 'synchronize'
+        with:
+          fetch-depth: 0
+      - id: check
+        if: github.event_name == 'pull_request' && github.event.action == 'synchronize'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          files=$(git diff --name-only "$BEFORE" "$AFTER") || exit 0
+          [ -n "$files" ] || exit 0
+          if grep -qv '\.md$' <<<"$files"; then exit 0; fi
+          passed=$(gh api "repos/$REPO/commits/$BEFORE/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.name != "changes")]
+                  | length > 0 and all(.conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral")') || exit 0
+          if [ "$passed" = true ]; then
+            echo "Only Markdown changed and $BEFORE passed: skipping."
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

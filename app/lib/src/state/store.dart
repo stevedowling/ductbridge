@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show setEquals;
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -96,24 +98,56 @@ class MemorySecretStore implements SecretStore {
 /// session cookie it last gave (reused across app starts, so the app does
 /// not open a new session on ductbridge each time).
 class Login {
-  const Login(this.user, this.password, {this.session});
+  const Login(this.user, this.password, {this.session, this.at = const {}});
   final String user;
   final String password;
 
   /// `ductbridge_session=…`, or null.
   final String? session;
 
-  Login withSession(String? s) => Login(user, password, session: s);
+  /// The addresses ([addressOf]) the user has used this login with. Saving
+  /// a new address asks before the login is sent there. Empty for a login
+  /// saved before this was kept: then it counts for the current addresses.
+  final Set<String> at;
+
+  Login withSession(String? s) => Login(user, password, session: s, at: at);
+
+  Login withAddresses(Iterable<String> more) =>
+      Login(user, password, session: session, at: {...at, ...more});
 
   @override
   bool operator ==(Object other) =>
       other is Login &&
       other.user == user &&
       other.password == password &&
-      other.session == session;
+      other.session == session &&
+      setEquals(other.at, at);
 
   @override
-  int get hashCode => Object.hash(user, password, session);
+  int get hashCode =>
+      Object.hash(user, password, session, Object.hashAllUnordered(at));
+}
+
+/// How a saved login remembers an address: the home's host and port, or
+/// the remote's origin.
+String addressOf(Endpoint e) => e is AccessEndpoint ? '${e.origin}' : e.label;
+
+/// The addresses of [s].
+Set<String> addressesOf(ConnectionSettings s) => {
+  if (s.home case final h?) addressOf(h),
+  if (s.remote case final r?) addressOf(r),
+};
+
+/// Whether to ask before [login] is used with [address] (the user has not
+/// used it there). A login saved without addresses counts for [current].
+bool loginNeedsConfirm(
+  Login? login,
+  ConnectionSettings current,
+  String address,
+) {
+  if (login == null) return false;
+  final known = login.at.isEmpty ? addressesOf(current) : login.at;
+  return !known.contains(address);
 }
 
 /// Remembers [ConnectionSettings].
@@ -231,8 +265,14 @@ class PrefsSettingsStore implements SettingsStore {
     final u = j['user'];
     final p = j['password'];
     final c = j['session'];
+    final at = j['at'];
     if (u is! String || p is! String) return null;
-    return Login(u, p, session: c is String ? sessionCookie(c) : null);
+    return Login(
+      u,
+      p,
+      session: c is String ? sessionCookie(c) : null,
+      at: at is List ? {...at.whereType<String>()} : const {},
+    );
   }
 
   @override
@@ -247,6 +287,7 @@ class PrefsSettingsStore implements SettingsStore {
             'user': l.user,
             'password': l.password,
             'session': ?l.session,
+            if (l.at.isNotEmpty) 'at': [...l.at],
           }),
         );
       }

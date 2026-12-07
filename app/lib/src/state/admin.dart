@@ -44,13 +44,16 @@ const needLoginText = 'Log in to ductbridge to change this';
 /// lockout, which would also lock out the web app). The same login works
 /// over either connection.
 class DuctbridgeAdmin extends ChangeNotifier {
-  DuctbridgeAdmin(this.api, this.store) {
+  DuctbridgeAdmin(this.api, this.store, {this.addresses = const {}}) {
     // Loaded at once (no network), so Settings can show the saved login.
     unawaited(_loadLogin());
   }
 
   final AirconApi api;
   final SettingsStore store;
+
+  /// The connection's addresses ([addressOf]), kept with a new login.
+  final Set<String> addresses;
 
   AdminAuth _auth = AdminAuth.unknown;
   Login? _login;
@@ -87,6 +90,11 @@ class DuctbridgeAdmin extends ChangeNotifier {
 
   /// The saved username, if any.
   String? get user => _login?.user;
+
+  /// The username to offer on the login screen: the saved one, or the one
+  /// ductbridge last refused.
+  String? get lastUser => _login?.user ?? _refusedUser;
+  String? _refusedUser;
 
   /// Why the last login or check failed, in words.
   String? get message => _message;
@@ -178,7 +186,12 @@ class DuctbridgeAdmin extends ChangeNotifier {
       // The previous session is not needed any more (best effort).
       unawaited(api.ductbridgeLogout(old).catchError((Object _) {}));
     }
-    final l = Login(user, password, session: _cookie);
+    final l = Login(
+      user,
+      password,
+      session: _cookie,
+      at: {..._login?.at ?? const <String>{}, ...addresses},
+    );
     try {
       await store.saveLogin(l);
     } on SecretStoreException catch (e) {
@@ -244,10 +257,12 @@ class DuctbridgeAdmin extends ChangeNotifier {
         rethrow;
       }
       _refused = true;
-      // Forgotten too (but the username kept for the login screen), so a
+      // Forgotten too (only the username kept, for the login screen), so a
       // restart does not try the refused password again.
+      _refusedUser = l.user;
       try {
         await store.saveLogin(null);
+        _login = null;
       } on Object {
         // Kept: refused again once per start at most.
       }

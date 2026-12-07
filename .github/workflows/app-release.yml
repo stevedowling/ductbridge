@@ -6,7 +6,7 @@ name: App release
 on:
   push:
     branches: [main]
-    paths: ["app/**", ".github/workflows/app.yml", ".github/workflows/app-release.yml"]
+    paths: ["app/**", "!app/**.md", ".github/workflows/app.yml", ".github/workflows/app-release.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -19,6 +19,9 @@ permissions:
 jobs:
   app:
     uses: ./.github/workflows/app.yml
+    permissions:
+      contents: read
+      checks: read # app.yml's changes job
     secrets: inherit # Android signing key
 
   release:

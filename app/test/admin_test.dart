@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:ductbridge_app/src/api/client.dart';
 import 'package:ductbridge_app/src/api/endpoint.dart';
 import 'package:ductbridge_app/src/api/failover.dart';
-import 'package:ductbridge_app/src/app.dart' show replacesDuctbridge;
 import 'package:ductbridge_app/src/state/admin.dart';
 import 'package:ductbridge_app/src/state/store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -390,28 +389,67 @@ void main() {
       expect(a.auth, AdminAuth.loggedOut);
     });
 
-    test('another address forgets the login; a new token does not', () {
+    test('a new address asks first; a new token does not', () {
       const home = LocalEndpoint(host: '192.168.1.20', port: 2025);
       const other = LocalEndpoint(host: '192.168.1.30', port: 2025);
       final s = ConnectionSettings(home: home, remote: _remote);
-      expect(replacesDuctbridge(s, home: home), isFalse);
-      expect(replacesDuctbridge(s, home: other), isTrue);
-      expect(
-        replacesDuctbridge(const ConnectionSettings(), home: other),
-        isFalse,
-      );
+      // A login saved before addresses were kept: counts for the current.
+      const old = Login('me', 'pw');
+      expect(loginNeedsConfirm(old, s, addressOf(home)), isFalse);
+      expect(loginNeedsConfirm(old, s, addressOf(other)), isTrue);
+      expect(loginNeedsConfirm(null, s, addressOf(other)), isFalse);
       final rotated = AccessEndpoint(
         origin: _remote.origin,
         clientId: 'new.access',
         clientSecret: 'cfast_new',
       );
-      expect(replacesDuctbridge(s, remote: rotated), isFalse);
-      final moved = AccessEndpoint(
+      expect(loginNeedsConfirm(old, s, addressOf(rotated)), isFalse);
+      // Remote removed, then another origin added: still asked, since the
+      // login only knows where it was used.
+      final used = old.withAddresses(addressesOf(s));
+      final elsewhere = AccessEndpoint(
         origin: Uri.parse('https://elsewhere.example.com'),
         clientId: 'abc.access',
         clientSecret: 'cfast_secret',
       );
-      expect(replacesDuctbridge(s, remote: moved), isTrue);
+      expect(
+        loginNeedsConfirm(
+          used,
+          const ConnectionSettings(home: home),
+          addressOf(elsewhere),
+        ),
+        isTrue,
+      );
+      // Kept for the new address: not asked again.
+      expect(
+        loginNeedsConfirm(
+          used.withAddresses({addressOf(other)}),
+          s,
+          addressOf(other),
+        ),
+        isFalse,
+      );
+    });
+
+    test('a login made here records the connection\'s addresses', () async {
+      final fake = FakeDuctbridge();
+      final store = MemorySettingsStore();
+      final a = DuctbridgeAdmin(
+        clientFor(fake),
+        store,
+        addresses: {addressOf(testEndpoint)},
+      );
+      await a.logIn('me', 'correct horse');
+      expect(store.login!.at, {addressOf(testEndpoint)});
+    });
+
+    test('a refused saved login no longer shows as saved', () async {
+      final fake = FakeDuctbridge();
+      final store = MemorySettingsStore()..login = const Login('me', 'old');
+      final a = DuctbridgeAdmin(clientFor(fake), store);
+      await a.check();
+      expect(a.user, isNull);
+      expect(a.lastUser, 'me');
     });
 
     test('logging out while ductbridge is unreachable', () async {
@@ -498,6 +536,9 @@ void main() {
         'password': 'pw',
       });
       expect(await store.loadLogin(), const Login('me', 'pw'));
+      final at = const Login('me', 'pw').withAddresses({'192.168.1.20:2025'});
+      await store.saveLogin(at);
+      expect(await store.loadLogin(), at);
       await store.saveLogin(null);
       expect(await store.loadLogin(), isNull);
       secrets.broken = true;

@@ -112,7 +112,7 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  late final _user = TextEditingController(text: widget.admin.user ?? '');
+  late final _user = TextEditingController(text: widget.admin.lastUser ?? '');
   final _password = TextEditingController();
   String? _error;
   bool _busy = false;

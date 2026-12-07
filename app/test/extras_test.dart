@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:ductbridge_app/src/model/system.dart';
+import 'package:ductbridge_app/src/state/admin.dart' show needLoginText;
 import 'package:ductbridge_app/src/state/store.dart';
+import 'package:ductbridge_app/src/ui/admin_widgets.dart' show LoginScreen;
 import 'package:ductbridge_app/src/ui/dampers_screen.dart' show snap5;
 import 'package:ductbridge_app/src/ui/sensors_screen.dart' show formatAge;
 import 'package:flutter_test/flutter_test.dart';
@@ -75,6 +79,75 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Cannot reach ductbridge'), findsNothing);
     expect(find.text('Reset to defaults'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('sensors and status: unreachable is not "log in"', (
+    tester,
+  ) async {
+    var fake = await launch(tester, store: _store(login: _login));
+    await _openSettings(tester);
+    fake.offline = true;
+    await _openTile(tester, 'Status');
+    expect(find.textContaining('Cannot reach'), findsOneWidget);
+    expect(find.text(needLoginText), findsNothing);
+    fake.offline = false;
+    await close(tester);
+
+    fake = await launch(tester, store: _store(login: _login));
+    await _openSettings(tester);
+    fake.offline = true;
+    await _openTile(tester, 'Sensors');
+    expect(find.textContaining('Cannot reach'), findsOneWidget);
+    expect(find.text(needLoginText), findsNothing);
+    expect(find.widgetWithIcon(ListTile, Icons.refresh), findsOneWidget);
+    // Tapping retries instead of opening the login screen.
+    fake.offline = false;
+    await tester.tap(find.textContaining('Cannot reach'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LoginScreen), findsNothing);
+    expect(find.textContaining('Cannot reach'), findsNothing);
+    expect(find.text('Zone 2: low battery · 10 min ago'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('tuning: the form is locked while saving', (tester) async {
+    final fake = await launch(tester, store: _store(login: _login));
+    await _openSettings(tester);
+    await _openTile(tester, 'Smart fan tuning');
+    await tester.tap(find.byTooltip('More').first);
+    await tester.pump();
+    expect(find.text('1.1 °'), findsOneWidget);
+    final hold = Completer<void>();
+    fake.gate = hold.future;
+    await tester.tap(find.text('Save'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('More').first, warnIfMissed: false);
+    await tester.pump();
+    expect(find.text('1.1 °'), findsOneWidget, reason: 'locked');
+    fake.gate = null;
+    hold.complete();
+    await tester.pumpAndSettle();
+    expect((fake.settingsBodies.single['myFan'] as Map)['band'], 1.1);
+    await close(tester);
+  });
+
+  testWidgets('login: Enter twice sends one login', (tester) async {
+    final fake = await launch(tester, store: _store());
+    await _openSettings(tester);
+    await _openTile(tester, 'ductbridge login');
+    await tester.enterText(find.byType(TextField).at(0), 'me');
+    await tester.enterText(find.byType(TextField).at(1), 'correct horse');
+    final hold = Completer<void>();
+    fake.gate = hold.future;
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    fake.gate = null;
+    hold.complete();
+    await tester.pumpAndSettle();
+    expect(fake.logins, 1);
     await close(tester);
   });
 
@@ -215,6 +288,10 @@ void main() {
         of: find.byKey(const ValueKey('dampers-3')),
         matching: find.text('40–40 %'),
       ),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('reports min 60 % above max 40 %'),
       findsOneWidget,
     );
     await close(tester);
