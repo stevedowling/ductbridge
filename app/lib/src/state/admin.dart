@@ -65,6 +65,18 @@ class DuctbridgeAdmin extends ChangeNotifier {
   Future<void>? _checking;
   Future<void>? _relogging;
 
+  /// Bumped by [logOut]: a login still on its way when the user logged out
+  /// is ended instead of used.
+  int _generation = 0;
+
+  /// Whether a login started at [gen] is out of date; if so, its session
+  /// [cookie] is ended (best effort).
+  bool _stale(int gen, String cookie) {
+    if (gen == _generation && !_disposed) return false;
+    unawaited(api.ductbridgeLogout(cookie).catchError((Object _) {}));
+    return true;
+  }
+
   @override
   void dispose() {
     _disposed = true;
@@ -150,13 +162,17 @@ class DuctbridgeAdmin extends ChangeNotifier {
   /// Logs in with [user] and [password] and, if ductbridge accepts them,
   /// saves them. Returns an error message, or null.
   Future<String?> logIn(String user, String password) async {
+    final gen = _generation;
     await _loadLogin();
     final old = _cookie;
+    final String cookie;
     try {
-      _cookie = await api.ductbridgeLogin(user, password);
+      cookie = await api.ductbridgeLogin(user, password);
     } on ApiException catch (e) {
       return e.message;
     }
+    if (_stale(gen, cookie)) return 'Logged out meanwhile';
+    _cookie = cookie;
     _refused = false;
     if (old != null && old != _cookie) {
       // The previous session is not needed any more (best effort).
@@ -180,6 +196,7 @@ class DuctbridgeAdmin extends ChangeNotifier {
   /// ductbridge (best effort, at most [logoutWait]). Returns an error, or
   /// null.
   Future<String?> logOut() async {
+    _generation++;
     await _loadLogin();
     final c = _cookie;
     _cookie = null;
@@ -216,8 +233,10 @@ class DuctbridgeAdmin extends ChangeNotifier {
       _set(AdminAuth.loggedOut, _refused ? _message : null);
       throw const LoginRequiredException(needLoginText);
     }
+    final gen = _generation;
+    final String cookie;
     try {
-      _cookie = await api.ductbridgeLogin(l.user, l.password);
+      cookie = await api.ductbridgeLogin(l.user, l.password);
     } on LoginFailedException catch (e) {
       if (!e.wrongLogin) {
         // Locked out for now, or no login set up: try again later.
@@ -225,12 +244,23 @@ class DuctbridgeAdmin extends ChangeNotifier {
         rethrow;
       }
       _refused = true;
+      // Forgotten too (but the username kept for the login screen), so a
+      // restart does not try the refused password again.
+      try {
+        await store.saveLogin(null);
+      } on Object {
+        // Kept: refused again once per start at most.
+      }
       _set(
         AdminAuth.loggedOut,
         'ductbridge refused the saved login: $e. Log in again.',
       );
       throw LoginRequiredException(needLoginText);
     }
+    if (_stale(gen, cookie)) {
+      throw const LoginRequiredException(needLoginText);
+    }
+    _cookie = cookie;
     _set(AdminAuth.ok);
     await _keepSession();
   }

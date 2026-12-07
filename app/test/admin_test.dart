@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:ductbridge_app/src/api/client.dart';
 import 'package:ductbridge_app/src/api/endpoint.dart';
 import 'package:ductbridge_app/src/api/failover.dart';
+import 'package:ductbridge_app/src/app.dart' show replacesDuctbridge;
 import 'package:ductbridge_app/src/state/admin.dart';
 import 'package:ductbridge_app/src/state/store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +22,15 @@ class _Fixed extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async =>
       http.StreamedResponse(Stream.value(utf8.encode(body)), code);
+}
+
+/// Fails every request with [error].
+class _Throws extends http.BaseClient {
+  _Throws(this.error);
+  final Object error;
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async =>
+      throw error;
 }
 
 final _remote = AccessEndpoint(
@@ -128,6 +139,28 @@ void main() {
       },
     );
 
+    test('only a connection never made counts as not sent', () async {
+      for (final (error, maybeSent) in [
+        (const SocketException('Connection refused'), false),
+        (const SocketException('No route to host'), false),
+        (const SocketException('Connection reset by peer'), true),
+        (StateError('broken reply'), true),
+      ]) {
+        final c = DuctbridgeClient(testEndpoint, httpClient: _Throws(error));
+        await expectLater(
+          c.ductbridgeLogin('me', 'pw'),
+          throwsA(
+            isA<UnreachableException>().having(
+              (e) => e.maybeSent,
+              'maybeSent',
+              maybeSent,
+            ),
+          ),
+          reason: '$error',
+        );
+      }
+    });
+
     test('sessionCookie reads Set-Cookie', () {
       expect(
         sessionCookie(
@@ -229,6 +262,8 @@ void main() {
       }
       expect(fake.logins, 1);
       expect(a.message, contains('refused the saved login'));
+      // Forgotten, so a restart does not try it again either.
+      expect(store.login, isNull);
       // Logging in again works and allows re-logins again.
       expect(await a.logIn('me', 'correct horse'), isNull);
       fake.sessions.clear();
@@ -341,6 +376,43 @@ void main() {
         expect(a.auth, AdminAuth.ok);
       },
     );
+
+    test('a login still on its way when logging out is ended', () async {
+      final fake = FakeDuctbridge();
+      final store = MemorySettingsStore();
+      final a = DuctbridgeAdmin(clientFor(fake), store);
+      final login = a.logIn('me', 'correct horse');
+      await a.logOut();
+      expect(await login, isNotNull);
+      await pumpEventQueue();
+      expect(fake.sessions, isEmpty);
+      expect(store.login, isNull);
+      expect(a.auth, AdminAuth.loggedOut);
+    });
+
+    test('another address forgets the login; a new token does not', () {
+      const home = LocalEndpoint(host: '192.168.1.20', port: 2025);
+      const other = LocalEndpoint(host: '192.168.1.30', port: 2025);
+      final s = ConnectionSettings(home: home, remote: _remote);
+      expect(replacesDuctbridge(s, home: home), isFalse);
+      expect(replacesDuctbridge(s, home: other), isTrue);
+      expect(
+        replacesDuctbridge(const ConnectionSettings(), home: other),
+        isFalse,
+      );
+      final rotated = AccessEndpoint(
+        origin: _remote.origin,
+        clientId: 'new.access',
+        clientSecret: 'cfast_new',
+      );
+      expect(replacesDuctbridge(s, remote: rotated), isFalse);
+      final moved = AccessEndpoint(
+        origin: Uri.parse('https://elsewhere.example.com'),
+        clientId: 'abc.access',
+        clientSecret: 'cfast_secret',
+      );
+      expect(replacesDuctbridge(s, remote: moved), isTrue);
+    });
 
     test('logging out while ductbridge is unreachable', () async {
       final fake = FakeDuctbridge();

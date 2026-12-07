@@ -58,6 +58,7 @@ abstract class _SectionState<T extends StatefulWidget> extends State<T> {
   /// Saves [patch] (default: the edited section); ductbridge's error text
   /// on refusal.
   Future<void> save([Map<String, Object?>? patch]) async {
+    if (_busy) return;
     setState(() => _busy = true);
     try {
       final s = await admin.setSettings({section: patch ?? edit});
@@ -124,7 +125,11 @@ abstract class _SectionState<T extends StatefulWidget> extends State<T> {
                         ),
                       ),
                     ),
-                  form(context),
+                  // Not editable while saving: the reply replaces the form.
+                  IgnorePointer(
+                    ignoring: _busy,
+                    child: ExcludeFocus(excluding: _busy, child: form(context)),
+                  ),
                 ],
               ),
       ),

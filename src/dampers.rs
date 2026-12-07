@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
-use crate::bridge::{BusState, Plan};
+use crate::bridge::{BusState, Plan, PENDING_TTL};
 use crate::registers::{damper_limits, ZoneConfig, ZoneInfo};
 
 /// The write for `zone`'s new limits, after the checks: zone 1–number of
@@ -31,6 +31,10 @@ use crate::registers::{damper_limits, ZoneConfig, ZoneInfo};
 /// change still on its way.
 pub fn plan(st: &BusState, zone: u8, min: u8, max: u8, now: Instant) -> Result<Plan, String> {
     let (t, u) = st.unit.ok_or("the control box has not been found yet")?;
+    // Not queued for an offline box: it could apply long after the reply.
+    if !st.is_online((t, u), now) {
+        return Err("aircon unit offline (no registers seen recently)".into());
+    }
     let info = st
         .registers
         .get(&(t, u, ZoneInfo::REG, 0))
@@ -57,12 +61,19 @@ pub fn plan(st: &BusState, zone: u8, min: u8, max: u8, now: Instant) -> Result<P
             cfg.max_damper
         ));
     }
-    let desired = st
-        .desired(&(t, u, ZoneConfig::REG, zone), now)
-        .map_or((cfg.min_damper, cfg.max_damper), |r| {
-            (r.payload[1], r.payload[2])
-        });
-    if (min, max) == desired {
+    // Nothing to write only when the limits asked for are what a fresh
+    // pending write, or else (none pending) the box, already has. A pending
+    // write past `desired`'s TTL may still be queued: always write then, to
+    // undo it (reported values) or to send it again.
+    let key = (t, u, ZoneConfig::REG, zone);
+    let unchanged = match st.pending.get(&key) {
+        None => (min, max) == (cfg.min_damper, cfg.max_damper),
+        Some(p) if now.saturating_duration_since(p.accepted) < PENDING_TTL => {
+            (min, max) == (p.record.payload[1], p.record.payload[2])
+        }
+        Some(_) => false,
+    };
+    if unchanged {
         return Ok(Plan::default());
     }
     let w = damper_limits(current, min, max)?;
@@ -155,6 +166,18 @@ mod tests {
         assert_eq!(back.writes[0].payload[1..3], [5, 100]);
         // The pending values again: nothing to do.
         assert!(plan(&s, 2, 10, 90, now).unwrap().writes.is_empty());
+        // Past the pending TTL the write may still be queued: back to the
+        // reported values undoes it, and the same values are sent again.
+        let late = now + PENDING_TTL;
+        assert_eq!(plan(&s, 2, 5, 100, late).unwrap().writes.len(), 1);
+        assert_eq!(plan(&s, 2, 10, 90, late).unwrap().writes.len(), 1);
+    }
+
+    #[test]
+    fn refused_while_the_unit_is_offline() {
+        let s = st();
+        let late = Instant::now() + BusState::offline_after(7) + std::time::Duration::from_secs(1);
+        assert!(plan(&s, 2, 10, 90, late).unwrap_err().contains("offline"));
     }
 
     #[test]

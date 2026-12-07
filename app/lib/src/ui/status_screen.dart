@@ -36,7 +36,7 @@ class _StatusScreenState extends State<StatusScreen> {
       await a.check();
     }
     if (!a.ready) {
-      if (mounted) setState(() => _error = needLoginText);
+      if (mounted) setState(() => _error = a.message ?? needLoginText);
       return;
     }
     try {

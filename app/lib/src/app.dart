@@ -100,12 +100,23 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
     _navigator.currentState?.popUntil((r) => r.isFirst);
   }
 
+  /// Another ductbridge (not just a new token): the saved login belongs to
+  /// the old one, so it is forgotten (and its session ended) rather than
+  /// sent to the new address.
+  Future<void> _replacing({LocalEndpoint? home, AccessEndpoint? remote}) async {
+    if (replacesDuctbridge(_settings, home: home, remote: remote)) {
+      await _admin?.logOut();
+    }
+  }
+
   Future<void> _saveHome(LocalEndpoint e) async {
+    await _replacing(home: e);
     await widget.store.saveHome(e);
     _apply(_settings.withHome(e));
   }
 
   Future<String?> _saveRemote(AccessEndpoint e) async {
+    await _replacing(remote: e);
     try {
       await widget.store.saveRemote(e);
     } on SecretStoreException catch (x) {
@@ -211,3 +222,14 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
     );
   }
 }
+
+/// Whether saving [home] or [remote] over [s] points the app at another
+/// address (a new token for the same origin does not count; nor does a
+/// first address, which the user is just adding).
+bool replacesDuctbridge(
+  ConnectionSettings s, {
+  LocalEndpoint? home,
+  AccessEndpoint? remote,
+}) =>
+    (home != null && s.home != null && home != s.home) ||
+    (remote != null && s.remote != null && remote.origin != s.remote!.origin);

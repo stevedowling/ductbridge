@@ -111,7 +111,7 @@ class FakeDuctbridge extends http.BaseClient {
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     requests.add(request);
     if (gate != null) await gate;
-    if (offline) throw const SocketException('offline');
+    if (offline) throw const SocketException('Connection refused');
     final path = request.url.path;
     final raw = request.url.query;
     Object? body;

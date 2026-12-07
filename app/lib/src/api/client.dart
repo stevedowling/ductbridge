@@ -378,7 +378,7 @@ class DuctbridgeClient implements AirconApi {
     // Connecting to the checked address; keep the name in Host.
     if (connectTo != null) request.headers['Host'] = e.baseUri.authority;
     final deadline = Timer(left, stop);
-    final http.StreamedResponse response;
+    http.StreamedResponse? response;
     final List<int> bytes;
     try {
       // The outer timeout is a backstop for clients that ignore the abort.
@@ -402,8 +402,13 @@ class DuctbridgeClient implements AirconApi {
       throw UnreachableException(
         'Secure connection to ${endpoint.label} failed (certificate)',
       );
-    } on Object {
-      throw UnreachableException('Cannot reach ${endpoint.label}');
+    } on Object catch (e) {
+      // Only a failure to connect proves the request was not sent; anything
+      // later (a reset, a broken reply) may come after ductbridge acted.
+      throw UnreachableException(
+        'Cannot reach ${endpoint.label}',
+        maybeSent: response != null || !_connectFailed(e),
+      );
     } finally {
       deadline.cancel();
     }
@@ -414,6 +419,19 @@ class DuctbridgeClient implements AirconApi {
       json = _notJson;
     }
     return _Reply(response.statusCode, json, response.headers['set-cookie']);
+  }
+
+  /// A connection that was never made (refused, no route), going by the
+  /// operating system's error text, the only thing every platform reports.
+  static bool _connectFailed(Object e) {
+    final s = '$e'.toLowerCase();
+    return const [
+      'connection refused',
+      'no route to host',
+      'network is unreachable',
+      'host is unreachable',
+      'failed host lookup',
+    ].any(s.contains);
   }
 
   /// Cloudflare Access answers a rejected service token with a redirect to

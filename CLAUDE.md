@@ -470,9 +470,10 @@ control must not depend on the internet).
   refused without a valid 04, which the motion config must come from). Legacy: the same write becomes one command,
   `setZoneData?zone=N&maxDamper=B&minDamper=A` (aa_interop `05-commands.md`),
   the only damper command `is_forbidden` lets through (that exact shape).
-  No write when the limits asked for equal the desired ones (a pending
-  write, else the report), so asking for the reported values undoes a
-  queued change (legacy: the command is always sent and replaces the
+  Refused while the unit is offline. No write when the limits asked for
+  equal a pending write's (under `PENDING_TTL`), else (none pending) the
+  report; an older pending write may still be queued, so it is always
+  written then. Asking for the reported values thus undoes a queued change (legacy: the command is always sent and replaces the
   queued one by key). No optimistic update: reply `ack` plus the
   zone's limits as the box reports them; the pending write clears when 04
   shows both values (logged); a confirmed write whose next two 04s
@@ -640,10 +641,14 @@ ductbridge's own paths behind the web login (`state/admin.dart`,
 kept with the username/password in the keystore (`SettingsStore.loadLogin`)
 and reused across starts; logged in again once on a 401 (one login in
 flight, shared by concurrent requests); a saved login refused with 401 is
-not retried until the user logs in (failures count towards ductbridge's
-lockout), a 429/409 is reported and retried later; a login is resent
-remotely only if home was not reached (not after a home timeout, which
-ductbridge may already have counted); an unreachable ductbridge shows
+removed from the keystore and not retried until the user logs in
+(failures count towards ductbridge's lockout), a 429/409 is reported and
+retried later; a login is resent remotely only if home was demonstrably
+not reached (`UnreachableException.maybeSent`: false only for a refused /
+unroutable connection); a login still on its way at logout is ended
+(generation count); saving a different home address or remote origin
+(not a new token, not a first address) logs out and forgets the login
+(`replacesDuctbridge`); tuning forms are locked while saving; an unreachable ductbridge shows
 "Cannot reach ductbridge" with "Try again" (`AdminAuth.failed`), not a
 login prompt; a new login logs out
 the previous session; "forget" clears locally, then `POST

@@ -131,6 +131,8 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _logIn() async {
+    // Enter in the password field as well as the button: one at a time.
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;

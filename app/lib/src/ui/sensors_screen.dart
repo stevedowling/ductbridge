@@ -42,7 +42,7 @@ class _SensorsScreenState extends State<SensorsScreen> {
       await a.check();
     }
     if (!a.ready) {
-      if (mounted) setState(() => _diagError = needLoginText);
+      if (mounted) setState(() => _diagError = a.message ?? needLoginText);
       return;
     }
     try {
@@ -56,6 +56,11 @@ class _SensorsScreenState extends State<SensorsScreen> {
       if (mounted) setState(() => _diagError = '$e');
     }
   }
+
+  /// Logging in would help (not a connection or setup problem).
+  bool get _needsLogin =>
+      widget.admin.auth == AdminAuth.loggedOut ||
+      widget.admin.auth == AdminAuth.unknown;
 
   Map<String, Object?>? _zoneDiag(int n) {
     final z = _diag?['zones'];
@@ -96,9 +101,11 @@ class _SensorsScreenState extends State<SensorsScreen> {
               _Header('Recent events'),
               if (_diagError != null)
                 ListTile(
-                  leading: const Icon(Icons.lock_outline),
+                  leading: Icon(
+                    _needsLogin ? Icons.lock_outline : Icons.refresh,
+                  ),
                   title: Text(_diagError!),
-                  onTap: widget.admin.ready
+                  onTap: !_needsLogin
                       ? _load
                       : () => Navigator.of(context)
                             .push(
