@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../api/client.dart';
@@ -46,11 +48,16 @@ class DuctbridgeAdmin extends ChangeNotifier {
 
   AdminAuth _auth = AdminAuth.unknown;
   Login? _login;
-  bool _loaded = false;
+  Future<void>? _loading;
   String? _cookie;
   String? _message;
   bool _refused = false;
   bool _disposed = false;
+
+  /// A check or re-login in progress: callers meanwhile share it, so only
+  /// one login goes out (each failure counts towards ductbridge's lockout).
+  Future<void>? _checking;
+  Future<void>? _relogging;
 
   @override
   void dispose() {
@@ -69,9 +76,10 @@ class DuctbridgeAdmin extends ChangeNotifier {
   /// Whether ductbridge's settings can be used now.
   bool get ready => _auth == AdminAuth.ok || _auth == AdminAuth.off;
 
-  Future<void> _loadLogin() async {
-    if (_loaded) return;
-    _loaded = true;
+  /// Loads the saved login once; concurrent callers wait for the same load.
+  Future<void> _loadLogin() => _loading ??= _readLogin();
+
+  Future<void> _readLogin() async {
     try {
       _login = await store.loadLogin();
     } on Object {
@@ -101,7 +109,10 @@ class DuctbridgeAdmin extends ChangeNotifier {
 
   /// Asks ductbridge how its login stands, logging in with the saved login
   /// when needed.
-  Future<void> check() async {
+  Future<void> check() =>
+      _checking ??= _check().whenComplete(() => _checking = null);
+
+  Future<void> _check() async {
     await _loadLogin();
     try {
       final r = await api.ductbridgeGet('/ductbridge/auth', cookie: _cookie);
@@ -133,12 +144,17 @@ class DuctbridgeAdmin extends ChangeNotifier {
   /// saves them. Returns an error message, or null.
   Future<String?> logIn(String user, String password) async {
     await _loadLogin();
+    final old = _cookie;
     try {
       _cookie = await api.ductbridgeLogin(user, password);
     } on ApiException catch (e) {
       return e.message;
     }
     _refused = false;
+    if (old != null && old != _cookie) {
+      // The previous session is not needed any more (best effort).
+      unawaited(api.ductbridgeLogout(old).catchError((Object _) {}));
+    }
     final l = Login(user, password, session: _cookie);
     try {
       await store.saveLogin(l);
@@ -153,31 +169,39 @@ class DuctbridgeAdmin extends ChangeNotifier {
     return null;
   }
 
-  /// Ends the session on ductbridge (best effort) and forgets the saved
-  /// login on this device. Returns an error, or null.
+  /// Forgets the saved login on this device, then ends the session on
+  /// ductbridge (best effort, at most [logoutWait]). Returns an error, or
+  /// null.
   Future<String?> logOut() async {
     final c = _cookie;
+    _cookie = null;
+    String? error;
+    try {
+      await store.saveLogin(null);
+      _login = null;
+    } on SecretStoreException catch (e) {
+      error = e.message;
+    }
+    _set(AdminAuth.loggedOut);
     if (c != null) {
       try {
-        await api.ductbridgeLogout(c);
-      } on ApiException {
+        await api.ductbridgeLogout(c).timeout(logoutWait);
+      } on Object {
         // Unreachable: the session expires on its own (30 days).
       }
     }
-    _cookie = null;
-    try {
-      await store.saveLogin(null);
-    } on SecretStoreException catch (e) {
-      return e.message;
-    }
-    _login = null;
-    _set(AdminAuth.loggedOut);
-    return null;
+    return error;
   }
+
+  /// How long [logOut] waits for ductbridge.
+  static const logoutWait = Duration(seconds: 2);
 
   /// Logs in again with the saved login. Throws [LoginRequiredException]
   /// when there is none or it is refused.
-  Future<void> _relogin() async {
+  Future<void> _relogin() =>
+      _relogging ??= _doRelogin().whenComplete(() => _relogging = null);
+
+  Future<void> _doRelogin() async {
     _cookie = null;
     final l = _login;
     if (l == null || _refused) {
@@ -187,6 +211,11 @@ class DuctbridgeAdmin extends ChangeNotifier {
     try {
       _cookie = await api.ductbridgeLogin(l.user, l.password);
     } on LoginFailedException catch (e) {
+      if (!e.wrongLogin) {
+        // Locked out for now, or no login set up: try again later.
+        _set(AdminAuth.loggedOut, e.message);
+        rethrow;
+      }
       _refused = true;
       _set(
         AdminAuth.loggedOut,

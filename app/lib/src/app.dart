@@ -126,14 +126,14 @@ class _DuctbridgeAppState extends State<DuctbridgeApp> {
   }
 
   Future<String?> _forget() async {
-    // Ends ductbridge's session too (best effort).
-    await _admin?.logOut();
     try {
       await widget.store.saveRemote(null);
       await widget.store.saveLogin(null);
     } on SecretStoreException catch (x) {
       return x.message;
     }
+    // Then ends ductbridge's session too (best effort, briefly).
+    await _admin?.logOut();
     await widget.store.saveHome(null);
     _apply(const ConnectionSettings());
     return null;

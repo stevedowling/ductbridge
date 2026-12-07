@@ -103,7 +103,9 @@ void main() {
       Offset(-cb.width * 0.3, 0),
     );
     await tester.pumpAndSettle();
-    expect(fake.damperRequests, hasLength(1), reason: 'unchanged: not sent');
+    // Sent as the reported 0–100 (ductbridge writes nothing then).
+    expect(fake.damperRequests, hasLength(2));
+    expect(fake.damperRequests.last, {'zone': '1', 'min': '0', 'max': '100'});
     // The box never reports zone 3's change: said so after 30 s.
     await tester.pump(const Duration(seconds: 31));
     await tester.pumpAndSettle();
@@ -142,6 +144,64 @@ void main() {
     final q = f.damperRequests.single;
     expect(int.parse(q['min']!) % 5, 0);
     expect(q['max'], '90');
+    await close(tester);
+  });
+
+  testWidgets('zone balancing: back to the reported limits after reopening', (
+    tester,
+  ) async {
+    final fake = await launch(tester, store: _store(login: _login));
+    fake.applyWrites = false;
+    Future<void> drag(double by) async {
+      final rs = find.descendant(
+        of: find.byKey(const ValueKey('dampers-3')),
+        matching: find.byType(RangeSlider),
+      );
+      final box = tester.getRect(rs);
+      await tester.dragFrom(
+        Offset(box.right - 26, box.center.dy),
+        Offset(box.width * by, 0),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await _openSettings(tester);
+    await _openTile(tester, 'Zone balancing');
+    await drag(-0.3);
+    expect(fake.damperRequests, hasLength(1));
+    // Left and reopened: the screen no longer knows what it asked for,
+    // so going to the reported 0–100 is sent and ductbridge undoes it.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await _openTile(tester, 'Zone balancing');
+    await drag(-0.3);
+    await drag(0.5);
+    expect(fake.damperRequests.last, {'zone': '3', 'min': '0', 'max': '100'});
+    await close(tester);
+  });
+
+  testWidgets('zone balancing: a reported min above the max is shown', (
+    tester,
+  ) async {
+    final f = FakeDuctbridge();
+    final zones = (f.system['aircons'] as Map)['ac1']['zones'] as Map;
+    (zones['z03'] as Map)['minDamper'] = 60;
+    (zones['z03'] as Map)['maxDamper'] = 40;
+    await launch(
+      tester,
+      fake: f,
+      store: _store(login: _login),
+    );
+    await _openSettings(tester);
+    await _openTile(tester, 'Zone balancing');
+    expect(tester.takeException(), isNull);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('dampers-3')),
+        matching: find.text('40–40 %'),
+      ),
+      findsOneWidget,
+    );
     await close(tester);
   });
 

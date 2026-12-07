@@ -34,6 +34,9 @@ class FakeDuctbridge extends http.BaseClient {
   String password = 'correct horse';
   final sessions = <String>{};
   int logins = 0;
+
+  /// Too many failed logins: every login is answered 429.
+  bool lockedOut = false;
   final systemNames = <String>[];
   final damperRequests = <Map<String, String>>[];
 
@@ -141,11 +144,16 @@ class FakeDuctbridge extends http.BaseClient {
         if (refuse != null) {
           reply = {'ack': false, 'reason': refuse, 'request': 'setAircon'};
         } else {
-          if (applyWrites) {
-            final ac1 = (body as Map<String, Object?>)['ac1'];
+          final sys = (body as Map<String, Object?>)['system'];
+          if (sys is Map) {
+            systemNames.add(sys['name'] as String);
+            (system['system'] as Map)['name'] = sys['name'];
+          }
+          final ac1 = body['ac1'];
+          if (applyWrites && ac1 is Map<String, Object?>) {
             final cur =
                 ((system['aircons'] as Map)['ac1']) as Map<String, Object?>;
-            _merge(cur, ac1 as Map<String, Object?>);
+            _merge(cur, ac1);
           }
           reply = {'ack': true, 'request': 'setAircon'};
         }
@@ -159,10 +167,6 @@ class FakeDuctbridge extends http.BaseClient {
         sceneBodies.add(body as Map<String, Object?>);
         if (refuse == null) _save(body, 'myScenes', 'scenes', 'scenesOrder');
         reply = {'ack': refuse == null, 'reason': ?refuse};
-      case '/setMySystem':
-        systemNames.add((body as Map)['name'] as String);
-        (system['system'] as Map)['name'] = body['name'];
-        reply = {'ack': true, 'request': 'setMySystem'};
       case '/runScene':
         scenesRun.add(body);
         reply = {'ack': true, 'request': 'runScene'};
@@ -189,6 +193,9 @@ class FakeDuctbridge extends http.BaseClient {
       logins++;
       if (auth == 'setup') {
         return (409, {'ack': false, 'reason': 'no login set up yet'});
+      }
+      if (lockedOut) {
+        return (429, {'ack': false, 'reason': 'too many failed logins'});
       }
       final b = jsonDecode(utf8.decode((r as http.Request).bodyBytes)) as Map;
       if (r.headers['Content-Type'] != 'application/json') {

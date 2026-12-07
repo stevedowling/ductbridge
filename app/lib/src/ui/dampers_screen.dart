@@ -108,10 +108,7 @@ class _ZoneLimitsState extends State<_ZoneLimits> {
     super.dispose();
   }
 
-  RangeValues get _reported => RangeValues(
-    widget.zone.minDamper.toDouble(),
-    widget.zone.maxDamper.toDouble(),
-  );
+  RangeValues get _reported => _reportedOf(widget.zone);
 
   @override
   void didUpdateWidget(_ZoneLimits old) {
@@ -123,8 +120,12 @@ class _ZoneLimitsState extends State<_ZoneLimits> {
     if (_reported != _reportedOf(old.zone)) _notTaken = false;
   }
 
-  static RangeValues _reportedOf(Zone z) =>
-      RangeValues(z.minDamper.toDouble(), z.maxDamper.toDouble());
+  /// What the box reports; a min above the max (misconfigured) is shown
+  /// as the max, since a slider's start cannot pass its end.
+  static RangeValues _reportedOf(Zone z) => RangeValues(
+    (z.minDamper < z.maxDamper ? z.minDamper : z.maxDamper).toDouble(),
+    z.maxDamper.toDouble(),
+  );
 
   Future<void> _send(RangeValues v) async {
     // 5 % steps, also for a reported value that is not one (e.g. 92).
@@ -135,8 +136,11 @@ class _ZoneLimitsState extends State<_ZoneLimits> {
     }
     final min = snap5(v.start).clamp(0, max);
     final want = RangeValues(min.toDouble(), max.toDouble());
-    // Compared with what was last asked for, so going back undoes it.
-    if (want == (_asked ?? _reported)) {
+    // Only a repeat of what this screen just asked for is skipped. Anything
+    // else is sent, even the reported values: a change asked for earlier
+    // (another visit, the web app) may still be on its way, and ductbridge
+    // undoes it, or writes nothing when nothing is pending.
+    if (want == _asked) {
       setState(() => _shown = null);
       return;
     }

@@ -126,6 +126,10 @@ pub struct BusState {
     pub pairing: crate::pairing::Pairing,
     /// Zone sensor diagnostics (in memory, since start).
     pub diagnostics: crate::diagnostics::Diagnostics,
+    /// Confirmed damper writes (by submission) whose first report after
+    /// confirmation did not show the new limits. That report may predate
+    /// the write, so only a second one counts as "not taken".
+    pub(crate) damper_stale: HashMap<RegKey, u64>,
     pub stats: Stats,
 }
 
@@ -227,6 +231,7 @@ impl BusState {
             local: None,
             pairing: crate::pairing::Pairing::default(),
             diagnostics: crate::diagnostics::Diagnostics::default(),
+            damper_stale: HashMap::new(),
             stats: Stats::default(),
         }
     }
@@ -280,26 +285,33 @@ impl BusState {
             }
             self.pending.remove(&key);
         }
-        // Confirmed damper limits: the same (untested on hardware).
+        // Confirmed damper limits (untested on hardware): log whether the
+        // box took them. The first report after confirmation may predate
+        // the write (same reply), so a mismatch only counts the second
+        // time; a match is cleared by the generic check below.
         if r.register == ZoneConfig::REG {
             if let Some(p) = self.pending.get(&key).filter(|p| p.confirmed) {
-                let (zone, want) = (r.payload[0], &p.record.payload[1..3]);
-                if want == &r.payload[1..3] {
+                let (zone, want, seq) = (r.payload[0], p.record.payload, p.seq);
+                if want[1..3] == r.payload[1..3] {
                     log_info!(
                         "damper limits: zone {zone} now reports min {} max {}",
                         r.payload[1],
                         r.payload[2]
                     );
-                } else {
+                    self.damper_stale.remove(&key);
+                } else if self.damper_stale.get(&key) == Some(&seq) {
                     log_warn!(
                         "damper limits: zone {zone} still reports min {} max {} after asking for min {} max {} (unverified command)",
                         r.payload[1],
                         r.payload[2],
-                        want[0],
-                        want[1]
+                        want[1],
+                        want[2]
                     );
+                    self.damper_stale.remove(&key);
+                    self.pending.remove(&key);
+                } else {
+                    self.damper_stale.insert(key, seq);
                 }
-                self.pending.remove(&key);
             }
         }
         // A report before our write was confirmed may be stale (or the
@@ -999,6 +1011,41 @@ mod tests {
         st.pending.insert(key, pending(true));
         assert!(st.observe(Record::parse("0703abcde0120020101000000").unwrap(), t));
         assert!(!st.pending.contains_key(&key));
+    }
+
+    #[test]
+    fn a_confirmed_damper_write_waits_out_a_stale_report() {
+        let t = Instant::now();
+        let mut st = BusState::new(TxMode::Active);
+        let old = Record::parse("0703abcde0402006400020000").unwrap();
+        let write = crate::registers::damper_limits(&old, 10, 90).unwrap();
+        let key = key_of(&write);
+        let pending = |seq| Pending {
+            record: write,
+            seq,
+            accepted: t,
+            confirmed: true,
+        };
+        // The reply confirming the write still carries the old limits:
+        // kept, not reported as "not taken".
+        st.pending.insert(key, pending(1));
+        assert!(st.observe(old, t));
+        assert!(st.pending.contains_key(&key));
+        // The new limits: cleared.
+        assert!(st.observe(Record::parse("0703abcde04020a5a00020000").unwrap(), t));
+        assert!(!st.pending.contains_key(&key));
+        assert!(st.damper_stale.is_empty());
+        // Two reports without them: not taken, given up.
+        st.pending.insert(key, pending(2));
+        assert!(st.observe(old, t));
+        assert!(st.pending.contains_key(&key));
+        assert!(st.observe(old, t));
+        assert!(!st.pending.contains_key(&key));
+        // A newer submission starts counting afresh.
+        st.pending.insert(key, pending(3));
+        st.damper_stale.insert(key, 2);
+        assert!(st.observe(old, t));
+        assert!(st.pending.contains_key(&key));
     }
 
     #[test]

@@ -81,8 +81,8 @@ class FailoverClient implements AirconApi {
       _resendable((c) => c.setScene(scene));
 
   @override
-  Future<void> setMySystem(String name) =>
-      _resendable((c) => c.setMySystem(name));
+  Future<void> setSystemName(String name) =>
+      _resendable((c) => c.setSystemName(name));
 
   // ductbridge's own paths: reads, absolute settings and logins are all
   // safe to repeat.

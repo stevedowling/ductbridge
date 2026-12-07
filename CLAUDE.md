@@ -145,7 +145,7 @@ Safety choices already implemented:
 - Milestone 1 (done): protocol core and monitor.
 - Milestone 2 (done): `ductbridge` daemon, packaging, CI.
 - Milestone 3 (done): HTTP API, then official-app compatibility and the
-  tablet-side features. 228 tests passing; smoke-tested end to end (fake CB
+  tablet-side features. 229 tests passing; smoke-tested end to end (fake CB
   on a pty + the real `advantage_air` Python client + raw curl).
 - **First real control box (firmware 6.2, `iZS10.3`) is legacy XML only.**
   It answers every `setCAN` with `<request>Unknown</request><ack>0</ack>`
@@ -475,8 +475,9 @@ control must not depend on the internet).
   queued change (legacy: the command is always sent and replaces the
   queued one by key). No optimistic update: reply `ack` plus the
   zone's limits as the box reports them; the pending write clears when 04
-  shows both values, and the next 04 after confirmation logs whether they
-  took. The simulator applies both forms.
+  shows both values (logged); a confirmed write whose next two 04s
+  (the first may predate it) still lack them is logged as not taken and
+  dropped (`BusState::damper_stale`). The simulator applies both forms.
 - Zone sensor diagnostics (`src/diagnostics.rs`, `BusState::diagnostics`,
   in memory since start): per zone, when the measured temperature (03)
   and RF strength (04 byte 6) last changed, sensor fitted (03), clash and
@@ -631,13 +632,18 @@ Each logs a line containing "unverified" when it acts.
 
 Flutter (3.50, `package:material_ui`), Android, iOS and Linux. Uses the
 tablet API (`getSystemData`, `setAircon`, `runScene`, `setScene`,
-`setMySystem`, and `setMonitor`, which needs ductbridge 0.11), plus
+and `setMonitor`, which needs ductbridge 0.11; renames go through
+`setAircon` `system.name`, not `/setMySystem`, so ductbridge's
+"unverified endpoint" log line still shows the official app), plus
 ductbridge's own paths behind the web login (`state/admin.dart`,
 `DuctbridgeAdmin`): `POST /ductbridge/login` (JSON) → session cookie,
 kept with the username/password in the keystore (`SettingsStore.loadLogin`)
-and reused across starts; logged in again once on a 401; a refused saved
-login is not retried until the user logs in (failures count towards
-ductbridge's lockout); "forget" also `POST /ductbridge/logout`s; at login,
+and reused across starts; logged in again once on a 401 (one login in
+flight, shared by concurrent requests); a saved login refused with 401 is
+not retried until the user logs in (failures count towards ductbridge's
+lockout), a 429/409 is reported and retried later; a new login logs out
+the previous session; "forget" clears locally, then `POST
+/ductbridge/logout`s (2 s at most); at login,
 a non-JSON redirect/401/403 through Cloudflare is `AccessDeniedException`; `/ductbridge/auth` off/setup handled. A
 ductbridge 401 is told apart from Cloudflare's by its JSON body
 (`LoginRequiredException`). Settings screens: login, system name, Status

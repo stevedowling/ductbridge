@@ -139,11 +139,11 @@ void main() {
       expect(sessionCookie(null), isNull);
     });
 
-    test('renames the system with /setMySystem', () async {
+    test('renames the system with setAircon, not /setMySystem', () async {
       final fake = FakeDuctbridge();
-      await clientFor(fake).setMySystem('Beach house');
+      await clientFor(fake).setSystemName('Beach house');
       expect(fake.systemNames, ['Beach house']);
-      expect(fake.requests.last.url.path, '/setMySystem');
+      expect(fake.requests.last.url.path, '/setAircon');
     });
 
     test('failover sends ductbridge requests home, then remote', () async {
@@ -234,6 +234,64 @@ void main() {
       fake.sessions.clear();
       await a.status();
       expect(fake.logins, 3);
+    });
+
+    test('a lockout does not mark the saved login as refused', () async {
+      final fake = FakeDuctbridge()..lockedOut = true;
+      final store = MemorySettingsStore()
+        ..login = const Login('me', 'correct horse');
+      final a = DuctbridgeAdmin(clientFor(fake), store);
+      await expectLater(
+        a.settings(),
+        throwsA(
+          isA<LoginFailedException>().having(
+            (e) => e.message,
+            'message',
+            contains('too many'),
+          ),
+        ),
+      );
+      expect(a.message, isNot(contains('refused the saved login')));
+      // Lockout over: the saved login is used again.
+      fake.lockedOut = false;
+      await a.settings();
+      expect(a.auth, AdminAuth.ok);
+      expect(fake.logins, 2);
+    });
+
+    test('overlapping checks and requests send one login', () async {
+      final fake = FakeDuctbridge();
+      final store = MemorySettingsStore()..login = const Login('me', 'old');
+      final a = DuctbridgeAdmin(clientFor(fake), store);
+      await Future.wait([
+        a.check(),
+        a.check(),
+        a.diagnostics().then((_) {}, onError: (Object _) {}),
+        a.status().then((_) {}, onError: (Object _) {}),
+      ]);
+      expect(fake.logins, 1);
+      expect(a.message, contains('refused the saved login'));
+    });
+
+    test('logging in again ends the previous session', () async {
+      final fake = FakeDuctbridge();
+      final a = DuctbridgeAdmin(clientFor(fake), MemorySettingsStore());
+      expect(await a.logIn('me', 'correct horse'), isNull);
+      expect(fake.sessions, {'s1'});
+      expect(await a.logIn('me', 'correct horse'), isNull);
+      await pumpEventQueue();
+      expect(fake.sessions, {'s2'});
+    });
+
+    test('logging out while ductbridge is unreachable', () async {
+      final fake = FakeDuctbridge();
+      final store = MemorySettingsStore();
+      final a = DuctbridgeAdmin(clientFor(fake), store);
+      await a.logIn('me', 'correct horse');
+      fake.offline = true;
+      expect(await a.logOut(), isNull);
+      expect(store.login, isNull);
+      expect(a.auth, AdminAuth.loggedOut);
     });
 
     test('the session is reused across app starts', () async {

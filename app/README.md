@@ -35,7 +35,7 @@ older versions.
     (each says "Log in to ductbridge to change this" until then). If no
     login is set up yet, set one up in the web app first; with
     `web_auth = off` nothing is asked.
-  - **System name** (`/setMySystem`).
+  - **System name** (`setAircon` `system.name`).
   - **Status**: control box firmware, unit type, activation (a warning when
     an activation code is set), wireless System ID, zones, constant zones,
     error code; with the login also ductbridge's version, the transport

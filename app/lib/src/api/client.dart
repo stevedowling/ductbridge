@@ -54,7 +54,11 @@ class LoginRequiredException extends ApiException {
 /// ductbridge refused the username and password, or too many tries
 /// (HTTP 401 / 429 from `/ductbridge/login`), or no login is set up yet.
 class LoginFailedException extends ApiException {
-  const LoginFailedException(super.message);
+  const LoginFailedException(super.message, {this.wrongLogin = false});
+
+  /// ductbridge said the username or password is wrong (HTTP 401), not
+  /// just "not now" (locked out after failed logins, no login set up).
+  final bool wrongLogin;
 }
 
 /// Anything else: an unexpected status or a reply that is not ductbridge's.
@@ -87,8 +91,8 @@ abstract interface class AirconApi {
   /// Adds or updates a scene (merged by id); `name: ""` deletes it.
   Future<void> setScene(Map<String, Object?> scene);
 
-  /// Renames the system (`/setMySystem`).
-  Future<void> setMySystem(String name);
+  /// Renames the system (`setAircon` with `system.name`).
+  Future<void> setSystemName(String name);
 
   /// `GET` one of ductbridge's own paths (`/ductbridge/...`) with [query]
   /// parameters or a `json` parameter ([jsonParam]), sending [cookie] (the
@@ -175,9 +179,12 @@ class DuctbridgeClient implements AirconApi {
   @override
   Future<void> setScene(Map<String, Object?> scene) => _ack('/setScene', scene);
 
-  /// `GET /setMySystem?json={"name": name}`.
+  /// `GET /setAircon?json={"system": {"name": name}}`. Not `/setMySystem`:
+  /// ductbridge logs that one to find out whether the official app uses it.
   @override
-  Future<void> setMySystem(String name) => _ack('/setMySystem', {'name': name});
+  Future<void> setSystemName(String name) => _ack('/setAircon', {
+    'system': {'name': name},
+  });
 
   @override
   Future<Object?> ductbridgeGet(
@@ -215,7 +222,10 @@ class DuctbridgeClient implements AirconApi {
     }
     final reason = _reason(r.json);
     if (r.status == 401 || r.status == 429 || r.status == 409) {
-      throw LoginFailedException(reason ?? 'Login refused');
+      throw LoginFailedException(
+        reason ?? 'Login refused',
+        wrongLogin: r.status == 401,
+      );
     }
     if (r.status == 400 && reason != null && reason.contains('switched off')) {
       throw LoginFailedException(reason);

@@ -69,7 +69,7 @@ class _Script implements AirconApi {
   }
 
   @override
-  Future<void> setMySystem(String name) async {
+  Future<void> setSystemName(String name) async {
     if (fail != null) throw fail!;
     sets.add({'system': name});
   }

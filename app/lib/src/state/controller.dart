@@ -207,10 +207,10 @@ class AirconController extends ChangeNotifier {
   Future<bool> saveScene(Map<String, Object?> scene, {String? done}) =>
       _save(() => client.setScene(scene), done);
 
-  /// Renames the system (`/setMySystem`); names as ductbridge allows
+  /// Renames the system (`setAircon` `system.name`); names as ductbridge allows
   /// (1–32 characters).
   Future<bool> renameSystem(String name) =>
-      _save(() => client.setMySystem(name.trim()), 'System renamed');
+      _save(() => client.setSystemName(name.trim()), 'System renamed');
 
   /// Deletes a custom scene, or clears a built-in's aircon settings (it
   /// then does nothing, its default).
