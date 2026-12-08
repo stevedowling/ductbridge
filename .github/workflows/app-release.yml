@@ -1,8 +1,9 @@
 name: App release
 
-# On every merge to main that touches the app: run the app checks and
-# builds once, and if the version in app/pubspec.yaml has no app-v tag yet,
-# tag it and publish a release with the APK and the Linux bundle.
+# On every merge to main that touches the app: if the version in
+# app/pubspec.yaml has no app-v tag yet, run the app checks and builds
+# (without iOS), tag it and publish a release with the APK, the Linux .deb
+# and bundle. Otherwise nothing is built (the pull request was checked).
 on:
   push:
     branches: [main]
@@ -17,18 +18,13 @@ permissions:
   contents: read
 
 jobs:
-  app:
-    uses: ./.github/workflows/app.yml
-    permissions:
-      contents: read
-      checks: read # app.yml's changes job
-    secrets: inherit # Android signing key
-
-  release:
-    needs: app
+  version:
+    # First, so a merge that does not bump the version builds nothing: the
+    # pull request already ran the checks and builds.
     runs-on: ubuntu-latest
-    permissions:
-      contents: write # create the tag and the release
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      new: ${{ steps.v.outputs.new }}
     steps:
       - uses: actions/checkout@v7
       - name: Version
@@ -44,22 +40,40 @@ jobs:
           else
             echo "new=true" >> "$GITHUB_OUTPUT"
           fi
+
+  app:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    uses: ./.github/workflows/app.yml
+    with:
+      ios: false # compile check only; nothing to ship
+    permissions:
+      contents: read
+      checks: read # app.yml's changes job
+    secrets: inherit # Android signing key
+
+  release:
+    needs: [version, app]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and the release
+    steps:
       - uses: actions/download-artifact@v7
-        if: steps.v.outputs.new == 'true'
         with:
           pattern: ductbridge-app-*
           path: dist
           merge-multiple: true
-      - name: Name the APK
-        if: steps.v.outputs.new == 'true'
-        run: mv dist/app-release.apk "dist/ductbridge-${{ steps.v.outputs.tag }}.apk"
+      - name: Name the APK and the .deb
+        run: |
+          mv dist/app-release.apk "dist/ductbridge-${{ needs.version.outputs.tag }}.apk"
+          mv dist/ductbridge-app_amd64.deb "dist/ductbridge-${{ needs.version.outputs.tag }}_amd64.deb"
       - uses: softprops/action-gh-release@v3
-        if: steps.v.outputs.new == 'true'
         with:
-          tag_name: ${{ steps.v.outputs.tag }}
+          tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Companion app ${{ steps.v.outputs.tag }}
+          name: Companion app ${{ needs.version.outputs.tag }}
           generate_release_notes: true
           files: |
             dist/*.apk
+            dist/*.deb
             dist/*.tar.gz
