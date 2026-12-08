@@ -250,7 +250,10 @@ PyPI client. Behaviour worth knowing:
   Anything for an older sequence number is ignored. 30 s TTL as a backstop.
   Carried writes keep their tags across a reset.
 - `json` parameter: parsed raw first (literal `+`), then percent/form-
-  decoded. Keys next to `aircons` are rejected. Range checks apply to
+  decoded. Keys next to `aircons` are rejected. MyZone can be moved but
+  not switched off (`myZone: 0` while one is set) and its open room cannot
+  be closed (`api::my_zone_rules`, ack false; the real legacy box ignored
+  both); scenes leave such settings out with a warning. Range checks apply to
   client-sent setpoints; an unchanged setpoint is resent as the box reported
   it. Zone keys must be the canonical `z01`–`z10` (aliases like `z1`
   would write a zone twice).
