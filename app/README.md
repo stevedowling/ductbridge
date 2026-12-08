@@ -157,10 +157,11 @@ flutter build ios --release      # iOS (on a Mac, with your signing team set in 
 
 CI (`.github/workflows/app.yml`) checks formatting, analysis and tests, and
 builds a Linux bundle and `.deb` (`tool/build_deb.sh`) and an Android APK as artifacts, on pull requests that
-touch the app. On merge to main, `app-release.yml` runs the same checks and,
-if the `version` in `pubspec.yaml` has no `app-v` tag yet (e.g.
-`app-v1.1.0`), tags it and attaches them to a GitHub release: bump the
-version to release. The iOS build there is a compile check only; installing
+touch the app. On merge to main, if the `version` in `pubspec.yaml` has no
+`app-v` tag yet (e.g. `app-v1.1.0`), `app-release.yml` runs the same checks
+and builds (without iOS), tags it and attaches them to a GitHub release:
+bump the version to release; other merges build nothing. The iOS build is
+a compile check only (pull requests); installing
 on an iPhone needs your own Apple developer signing.
 
 ### Android signing

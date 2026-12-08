@@ -1,8 +1,9 @@
 name: Release
 
-# On every merge to main: run CI (tests and the Pi build) once, and if the
-# version in Cargo.toml has no tag yet, tag it and publish a release with
-# the Pi binaries. Merges that do not bump the version only run CI.
+# On every merge to main: if the version in Cargo.toml has no tag yet, run
+# CI (tests and the Pi build), tag it and publish a release with the Pi
+# binaries. Merges that do not bump the version build nothing (the pull
+# request already ran CI).
 on:
   push:
     branches: [main]
@@ -22,17 +23,13 @@ permissions:
   contents: read
 
 jobs:
-  ci:
-    uses: ./.github/workflows/ci.yml
-    permissions:
-      contents: read
-      checks: read # ci.yml's changes job
-
-  release:
-    needs: ci
+  version:
+    # First, so a merge that does not bump the version builds nothing: the
+    # pull request already ran CI.
     runs-on: ubuntu-latest
-    permissions:
-      contents: write # create the tag and the release
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      new: ${{ steps.v.outputs.new }}
     steps:
       - uses: actions/checkout@v7
       - name: Version
@@ -47,17 +44,30 @@ jobs:
           else
             echo "new=true" >> "$GITHUB_OUTPUT"
           fi
+
+  ci:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      checks: read # ci.yml's changes job
+
+  release:
+    needs: [version, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and the release
+    steps:
       - uses: actions/download-artifact@v7
-        if: steps.v.outputs.new == 'true'
         with:
           name: ductbridge-aarch64
           path: dist
       - uses: softprops/action-gh-release@v3
-        if: steps.v.outputs.new == 'true'
         with:
-          tag_name: ${{ steps.v.outputs.tag }}
+          tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: ductbridge ${{ steps.v.outputs.tag }}
+          name: ductbridge ${{ needs.version.outputs.tag }}
           generate_release_notes: true
           files: |
             dist/target/aarch64-unknown-linux-gnu/release/ductbridge

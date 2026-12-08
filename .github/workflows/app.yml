@@ -1,12 +1,18 @@
 name: App
 
-# Pull requests that touch the app (not just its Markdown); on main this
-# runs inside app-release.yml (one run per merge, not two). A Markdown-only
+# Pull requests that touch the app (not just its Markdown); on main it runs
+# inside app-release.yml, only for a merge that bumps the version, and
+# without iOS. A Markdown-only
 # push to a pull request skips it too (see the changes job).
 on:
   pull_request:
     paths: ["app/**", "!app/**.md", ".github/workflows/app.yml"]
   workflow_call:
+    inputs:
+      ios:
+        description: Run the iOS compile check
+        type: boolean
+        default: true
   workflow_dispatch:
 
 # See ci.yml: a newer push to the same pull request cancels the older run.
@@ -111,6 +117,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -146,8 +153,10 @@ jobs:
 
   ios:
     # Compile check only: installing needs an Apple developer signing
-    # identity (see app/README.md).
+    # identity (see app/README.md). Skipped by app-release.yml, which ships
+    # nothing for iOS. (`inputs` is empty on pull requests.)
     needs: test
+    if: inputs.ios != false
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7

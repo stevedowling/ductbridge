@@ -1,7 +1,7 @@
 name: CI
 
-# Pull requests only; on main this runs inside release.yml (one run per
-# merge, not two). Docs-only and app-only changes skip it, and so does a
+# Pull requests only; on main it runs inside release.yml, and only for a
+# merge that bumps the version (a release). Docs-only and app-only changes skip it, and so does a
 # Markdown-only push to a pull request (see the changes job).
 on:
   pull_request:

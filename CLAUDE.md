@@ -65,11 +65,11 @@ src/bin/ductbridge.rs           bus daemon (opens port, reconnects, runs bridge)
 src/bin/ductbridge-monitor.rs   listen-only bus monitor (never transmits)
 packaging/        systemd unit, example config, INSTALL.md, pitest.py (on-Pi checks)
 app/              Flutter companion app (Android, iOS, Linux); see app/README.md
-.github/workflows/ci.yml        fmt, clippy, test, aarch64 cross-build (PRs; called on main);
+.github/workflows/ci.yml        fmt, clippy, test, aarch64 cross-build (PRs; on main only to release);
                                 a Markdown-only push to a PR skips it if the last commit passed
-.github/workflows/app.yml       app: format, analyze, test; Linux, APK, iOS builds (app PRs)
-.github/workflows/release.yml   merge to main: ci.yml, then tag v<Cargo version> + release if new
-.github/workflows/app-release.yml  merge to main touching app/: app.yml, then app-v<pubspec> release (APK, .deb, tarball)
+.github/workflows/app.yml       app: format, analyze, test; Linux (+.deb), APK (Gradle cache), iOS builds (app PRs)
+.github/workflows/release.yml   merge to main: if v<Cargo version> is new, ci.yml, tag + release; else nothing
+.github/workflows/app-release.yml  merge to main touching app/: if app-v<pubspec> is new, app.yml (no iOS), release (APK, .deb, tarball)
 ```
 
 ## Protocol facts (confirmed)
