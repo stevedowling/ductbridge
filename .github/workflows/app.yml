@@ -91,10 +91,16 @@ jobs:
           cache: true
       - run: flutter build linux --release
       - run: tar -C build/linux/x64/release -czf ductbridge-app-linux-x64.tar.gz bundle
+      - name: Debian package
+        run: |
+          v=$(sed -n 's/^version: *\([^ ]*\).*/\1/p' pubspec.yaml | head -n1)
+          tool/build_deb.sh build/linux/x64/release/bundle "$v" ductbridge-app_amd64.deb
       - uses: actions/upload-artifact@v7
         with:
           name: ductbridge-app-linux-x64
-          path: app/ductbridge-app-linux-x64.tar.gz
+          path: |
+            app/ductbridge-app-linux-x64.tar.gz
+            app/ductbridge-app_amd64.deb
 
   android:
     needs: test

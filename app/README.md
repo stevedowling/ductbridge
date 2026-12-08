@@ -123,6 +123,24 @@ harmless); a scene is not.
   home API); iOS allows only local networking (`NSAllowsLocalNetworking`)
   over plain HTTP and asks for local network access on first use.
 
+## Install on Linux
+
+Each app release (`app-v…`) has a `.deb` for 64-bit x86 Debian, Ubuntu and
+derivatives. Download it from the release page, then:
+
+```sh
+sudo apt install ./ductbridge-app-v1.3.1_amd64.deb
+```
+
+(use the file name you downloaded; the `./` matters). It installs to
+`/opt/ductbridge-app`, adds "ductbridge" to the applications menu and
+`ductbridge-app` to the path, and pulls in GTK and libsecret. Saved logins
+and remote-access tokens need a Secret Service (GNOME Keyring, recommended
+by the package, or KWallet). Update by installing a newer `.deb` the same
+way; remove with `sudo apt remove ductbridge-app`. Other distributions: the
+release's `ductbridge-app-linux-x64.tar.gz` holds the same bundle; extract
+it and run `bundle/ductbridge-app` (needs GTK 3 and libsecret).
+
 ## Build
 
 Flutter 3.50 or later.
@@ -138,10 +156,10 @@ flutter build ios --release      # iOS (on a Mac, with your signing team set in 
 ```
 
 CI (`.github/workflows/app.yml`) checks formatting, analysis and tests, and
-builds a Linux bundle and an Android APK as artifacts, on pull requests that
+builds a Linux bundle and `.deb` (`tool/build_deb.sh`) and an Android APK as artifacts, on pull requests that
 touch the app. On merge to main, `app-release.yml` runs the same checks and,
 if the `version` in `pubspec.yaml` has no `app-v` tag yet (e.g.
-`app-v1.1.0`), tags it and attaches both to a GitHub release: bump the
+`app-v1.1.0`), tags it and attaches them to a GitHub release: bump the
 version to release. The iOS build there is a compile check only; installing
 on an iPhone needs your own Apple developer signing.
 
