@@ -157,7 +157,9 @@ class SettingsScreen extends StatelessWidget {
                   title: const Text('Auto fan tuning'),
                   subtitle: const Text('How the speed is picked'),
                   trailing: _lock(admin),
-                  onTap: () => open(SmartFanScreen(admin: admin)),
+                  onTap: () => open(
+                    SmartFanScreen(admin: admin, zones: data.aircon.zones),
+                  ),
                 ),
                 ListTile(
                   leading: const Icon(Icons.tune),

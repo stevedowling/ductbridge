@@ -322,7 +322,12 @@ control must not depend on the internet).
   box has no auto fan. Recomputed in `features::evaluate` (30 s and on
   state changes) and at once in `setAircon`, merged into the same status
   write as MyAuto/climate control, sent only on change; logged at debug.
-  No constant-zone top-up. Auto fan (`BusState::auto_fan_ok`): config
+  Room weights cap the speed last (over the floor; not dry/quiet night,
+  already low): `weights` (zone → 0–100, unset 100), the open zones'
+  total ≤ `weightLowMax` → low, ≤ `weightMediumMax` → at most medium
+  (both 0 by default: no cap); `weightByDamper` counts a sensorless zone
+  by its damper % (sensor zones fully: the box reports no real damper
+  position for them). No constant-zone top-up. Auto fan (`BusState::auto_fan_ok`): config
   `auto_fan` = `auto` (default: by the unit type the box reports,
   `features::unit_has_auto_fan`, only types observed on a real system,
   so far 0x19 Samsung DVM = yes; unlisted or unreported = yes) / `true` /

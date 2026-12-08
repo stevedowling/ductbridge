@@ -77,7 +77,8 @@ pub fn set(query: &str, app: &AppState) -> Result<(AppState, Vec<String>), Strin
                 if !f.valid() {
                     return Err("myFan out of range: band 0.1–10 °C; minOpen, lowMax, \
                          mediumMax 0–100 with lowMax < mediumMax; hysteresis 0–20; \
-                         worstMedium ≤ worstHigh, 0–10 °C"
+                         worstMedium ≤ worstHigh, 0–10 °C; weights 0–100 for rooms \
+                         1–10; weightLowMax ≤ weightMediumMax, 0–1000"
                         .into());
                 }
                 new.my_fan = f;
@@ -160,6 +161,14 @@ mod tests {
         assert_eq!(new.sleep_saver.end, 6 * 60, "kept");
         assert_eq!(new.sleep_saver.night_mode, NightMode::LowFan);
         assert_eq!(new.my_fan.band, 2.0);
+        let (w, _) = set(
+            &q(r#"{"myFan":{"weights":{"1":60,"2":15},"weightLowMax":25,"weightMediumMax":50,"weightByDamper":true}}"#),
+            &new,
+        )
+        .unwrap();
+        assert_eq!((w.my_fan.weight(2), w.my_fan.weight(3)), (15.0, 100.0));
+        assert!(w.my_fan.weight_by_damper);
+        assert_eq!(get(&w)["myFan"]["weights"]["1"], 60.0);
         assert_eq!(log.len(), 2);
         // Percent-encoded works too; nothing changed → no log.
         let (same, log) = set("json=%7B%22myFan%22%3A%7B%22band%22%3A2%7D%7D", &new).unwrap();
@@ -219,6 +228,8 @@ mod tests {
                 "mySleepSaver",
             ),
             (r#"{"myFan":{"lowMax":80}}"#, "out of range"),
+            (r#"{"myFan":{"weights":{"11":50}}}"#, "out of range"),
+            (r#"{"myFan":{"weightLowMax":30}}"#, "out of range"),
             (
                 r#"{"myFan":{"band":1.5},"other":{}}"#,
                 "unknown settings section",

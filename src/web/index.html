@@ -146,6 +146,14 @@ dd { margin:0; }
     <h2>MyFan tuning</h2>
     <p class="muted">How MyFan picks low, medium or high from the rooms' temperatures. The defaults suit most homes.</p>
     <div class="row" id="fanFields"></div>
+    <h3>Room weights</h3>
+    <p class="muted">Caps the speed by which rooms are open, so a small room alone stays quiet. Give each room a weight (blank = 100, 0 = does not count); the open rooms' total sets the highest speed. Both limits 0: no cap.</p>
+    <div class="row">
+      <div><label for="fanWLow">Low only up to a total of</label><input id="fanWLow" type="number" min="0" max="1000" step="5"></div>
+      <div><label for="fanWMed">Medium at most up to a total of</label><input id="fanWMed" type="number" min="0" max="1000" step="5"></div>
+    </div>
+    <p><label><input id="fanWDamper" type="checkbox"> Count rooms without a sensor by their damper % (a room at 50 % counts half)</label></p>
+    <div class="wrap"><table><thead><tr><th>Room</th><th>Weight</th></tr></thead><tbody id="fanRooms"></tbody></table></div>
     <div class="actions"><button id="fanSave">Save</button><button id="fanDefaults" class="plain">Defaults</button></div>
     <div id="fanMsg" class="msg"></div>
   </section>
@@ -203,7 +211,8 @@ const FAN_FIELDS = [
   ["worstMedium", "Worst room off: medium at (°C)", 0, 10, 0.1],
   ["worstHigh", "Worst room off: high at (°C)", 0, 10, 0.1],
 ];
-const FAN_DEFAULTS = { band: 1, minOpen: 30, lowMax: 50, mediumMax: 75, hysteresis: 5, worstHigh: 1.5, worstMedium: 0.5 };
+const FAN_DEFAULTS = { band: 1, minOpen: 30, lowMax: 50, mediumMax: 75, hysteresis: 5, worstHigh: 1.5, worstMedium: 0.5,
+  weights: {}, weightLowMax: 0, weightMediumMax: 0, weightByDamper: false };
 let sys = null, settings = null, editing = null;
 
 function msg(el, text, ok) { el.textContent = text || ""; el.className = "msg " + (ok ? "ok" : "bad"); }
@@ -287,7 +296,7 @@ async function loadAll() {
 async function loadSystem() {
   try { sys = await getJson("/getSystemData"); msg($("sceneListMsg"), ""); }
   catch (e) { sys = null; msg($("sceneListMsg"), "Aircon data not available yet (" + e.message + "). Try again shortly."); }
-  renderScenes(); if (settings) fillSleep();
+  renderScenes(); if (settings) { fillSleep(); fillFan(); }
 }
 function ac() { return sys && sys.aircons && sys.aircons.ac1; }
 function zoneList() {
@@ -470,10 +479,27 @@ function fillFan(values) {
     const i = document.createElement("input"); i.type = "number"; i.id = "fan_" + k; i.min = min; i.max = max; i.step = step; i.value = f[k];
     d.append(l, i); box.appendChild(d);
   }
+  $("fanWLow").value = f.weightLowMax; $("fanWMed").value = f.weightMediumMax; $("fanWDamper").checked = !!f.weightByDamper;
+  const weights = f.weights || {}, tb = $("fanRooms"); tb.innerHTML = "";
+  let zl = zoneList();
+  if (!zl.length) zl = Object.keys(weights).map(n => ({ n: Number(n), name: "Zone " + n, sensor: true }));
+  for (const z of zl) {
+    const tr = document.createElement("tr"); tr.dataset.n = z.n;
+    const w = document.createElement("input"); w.type = "number"; w.min = 0; w.max = 100; w.step = 5; w.placeholder = "100";
+    w.value = weights[z.n] == null ? "" : weights[z.n];
+    const cells = [document.createTextNode(z.name), w].map(el => { const td = document.createElement("td"); td.appendChild(el); return td; });
+    tr.append(...cells); tb.appendChild(tr);
+  }
 }
 $("fanDefaults").onclick = () => fillFan(FAN_DEFAULTS);
 $("fanSave").onclick = async () => {
   const f = {}; for (const [k] of FAN_FIELDS) f[k] = num($("fan_" + k));
+  const weights = {};
+  for (const tr of $("fanRooms").children) {
+    const w = tr.querySelector("input");
+    if (w.value !== "") weights[tr.dataset.n] = Number(w.value);
+  }
+  Object.assign(f, { weights, weightLowMax: num($("fanWLow")), weightMediumMax: num($("fanWMed")), weightByDamper: $("fanWDamper").checked });
   try { const v = await call("/ductbridge/setSettings", { myFan: f }); settings = v.settings; fillFan(); msg($("fanMsg"), "Saved.", true); }
   catch (e) { msg($("fanMsg"), e.message); }
 };
