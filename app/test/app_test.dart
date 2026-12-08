@@ -200,7 +200,7 @@ void main() {
     await close(tester);
   });
 
-  testWidgets('zones: open, star and percent', (tester) async {
+  testWidgets('zones: open, MyZone and percent', (tester) async {
     final fake = await launch(tester);
     // Zone 4 is closed.
     await tester.tap(find.byType(Switch).at(3));
@@ -213,12 +213,55 @@ void main() {
         },
       },
     });
-    await tester.tap(find.byTooltip('Make the unit follow this room').first);
+    await tester.tap(
+      find
+          .byTooltip('Make this room MyZone (the unit follows its temperature)')
+          .first,
+    );
     await tester.pump();
     await tester.pump();
     expect(fake.setAirconBodies.last, {
       'ac1': {
         'info': {'myZone': 1},
+      },
+    });
+    await close(tester);
+  });
+
+  testWidgets('MyZone can be moved, not switched off or closed', (
+    tester,
+  ) async {
+    final fake = FakeDuctbridge();
+    ((fake.system['aircons'] as Map)['ac1'] as Map)['info']['myZone'] = 1;
+    await launch(tester, fake: fake);
+    final sent = fake.setAirconBodies.length;
+    // Zone 1 is MyZone: its open switch and its MyZone button do nothing.
+    final zone1 = tester.widget<Switch>(find.byType(Switch).first);
+    expect(zone1.value, isTrue);
+    expect(zone1.onChanged, isNull);
+    final mine = tester.widget<IconButton>(
+      find.ancestor(
+        of: find.byIcon(Icons.my_location),
+        matching: find.byType(IconButton),
+      ),
+    );
+    expect(mine.onPressed, isNull);
+    expect(fake.setAirconBodies.length, sent);
+    // Another sensor room can become MyZone, and zone 2 can be closed.
+    expect(
+      tester.widget<Switch>(find.byType(Switch).at(1)).onChanged,
+      isNotNull,
+    );
+    await tester.tap(
+      find
+          .byTooltip('Make this room MyZone (the unit follows its temperature)')
+          .first,
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(fake.setAirconBodies.last, {
+      'ac1': {
+        'info': {'myZone': 2},
       },
     });
     await close(tester);

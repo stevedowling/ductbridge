@@ -101,12 +101,20 @@ jobs:
         run: |
           v=$(sed -n 's/^version: *\([^ ]*\).*/\1/p' pubspec.yaml | head -n1)
           tool/build_deb.sh build/linux/x64/release/bundle "$v" ductbridge-app_amd64.deb
+      - name: AppImage
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          tool/build_appimage.sh build/linux/x64/release/bundle \
+            ductbridge-app-x86_64.AppImage "$RUNNER_TEMP/appimagetool"
       - uses: actions/upload-artifact@v7
         with:
           name: ductbridge-app-linux-x64
           path: |
             app/ductbridge-app-linux-x64.tar.gz
             app/ductbridge-app_amd64.deb
+            app/ductbridge-app-x86_64.AppImage
 
   android:
     needs: test

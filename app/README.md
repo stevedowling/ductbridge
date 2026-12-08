@@ -16,7 +16,7 @@ older versions.
   Auto for the mode and one for the fan; Settings → Auto mode and fan
   chooses what each does (see below).
 - Zones: open and close; setpoint for zones with a sensor, damper percent for
-  the rest; choose which room's sensor the unit follows (the star). Long-press
+  the rest; choose which room's sensor the unit follows (MyZone, the target icon; it can be moved to another room, not switched off, and its room cannot be closed). Long-press
   a zone to rename it.
 - Timers to turn the unit on or off later.
 - Comfort features ductbridge offers on the system: climate control, quiet
@@ -125,11 +125,19 @@ harmless); a scene is not.
 
 ## Install on Linux
 
-Each app release (`app-v…`) has a `.deb` for 64-bit x86 Debian, Ubuntu and
-derivatives. Download it from the release page, then:
+Each app release (`app-v…`) has, for 64-bit x86:
+
+- an **AppImage** (`ductbridge-app-v…-x86_64.AppImage`) for any
+  distribution (Arch, CachyOS, Fedora, …): make it executable
+  (`chmod +x`) and run it, or add it to an AppImage manager such as Gear
+  Lever for a menu entry. It uses the system's GTK 3 and libsecret.
+- a **`.deb`** for Debian, Ubuntu and derivatives.
+- the plain bundle (`ductbridge-app-linux-x64.tar.gz`).
+
+The `.deb`: download it from the release page, then:
 
 ```sh
-sudo apt install ./ductbridge-app-v1.3.1_amd64.deb
+sudo apt install ./ductbridge-app-v1.3.2_amd64.deb
 ```
 
 (use the file name you downloaded; the `./` matters). It installs to
@@ -137,9 +145,13 @@ sudo apt install ./ductbridge-app-v1.3.1_amd64.deb
 `ductbridge-app` to the path, and pulls in GTK and libsecret. Saved logins
 and remote-access tokens need a Secret Service (GNOME Keyring, recommended
 by the package, or KWallet). Update by installing a newer `.deb` the same
-way; remove with `sudo apt remove ductbridge-app`. Other distributions: the
-release's `ductbridge-app-linux-x64.tar.gz` holds the same bundle; extract
-it and run `bundle/ductbridge-app` (needs GTK 3 and libsecret).
+way; remove with `sudo apt remove ductbridge-app`. The tarball holds the same
+bundle; extract it and run `bundle/ductbridge-app` (needs GTK 3 and
+libsecret).
+
+On a Wayland desktop the app runs through XWayland (it drew far too big
+natively on KDE Plasma with fractional scaling); `GDK_BACKEND=wayland`
+runs it natively.
 
 ## Build
 
@@ -156,7 +168,8 @@ flutter build ios --release      # iOS (on a Mac, with your signing team set in 
 ```
 
 CI (`.github/workflows/app.yml`) checks formatting, analysis and tests, and
-builds a Linux bundle and `.deb` (`tool/build_deb.sh`) and an Android APK as artifacts, on pull requests that
+builds a Linux bundle, `.deb` (`tool/build_deb.sh`) and AppImage
+(`tool/build_appimage.sh`) and an Android APK as artifacts, on pull requests that
 touch the app. On merge to main, if the `version` in `pubspec.yaml` has no
 `app-v` tag yet (e.g. `app-v1.1.0`), `app-release.yml` runs the same checks
 and builds (without iOS), tags it and attaches them to a GitHub release:

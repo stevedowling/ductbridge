@@ -71,14 +71,23 @@ class ZoneCard extends StatelessWidget {
                         size: 20,
                       ),
                     ),
-                  Semantics(
-                    label: '${z.name} open',
-                    child: Switch(
-                      value: z.open,
-                      onChanged: (v) {
-                        HapticFeedback.selectionClick();
-                        controller.setZoneOpen(z, v);
-                      },
+                  // The MyZone room cannot be closed (the box reopens it):
+                  // choose another MyZone first.
+                  Tooltip(
+                    message: isMyZone && z.open
+                        ? 'MyZone cannot be closed: make another room MyZone first'
+                        : '',
+                    child: Semantics(
+                      label: '${z.name} open',
+                      child: Switch(
+                        value: z.open,
+                        onChanged: isMyZone && z.open
+                            ? null
+                            : (v) {
+                                HapticFeedback.selectionClick();
+                                controller.setZoneOpen(z, v);
+                              },
+                      ),
                     ),
                   ),
                 ],
@@ -111,9 +120,10 @@ class ZoneCard extends StatelessWidget {
                     if (z.hasSensor)
                       _MyZoneButton(
                         selected: isMyZone,
-                        enabled: canBeMyZone || isMyZone,
-                        onPressed: () =>
-                            controller.setMyZone(isMyZone ? 0 : z.number),
+                        // MyZone moves to another room; it cannot be
+                        // switched off (the box puts it back).
+                        enabled: canBeMyZone && !isMyZone,
+                        onPressed: () => controller.setMyZone(z.number),
                       ),
                   ],
                 ),
@@ -206,13 +216,15 @@ class _MyZoneButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    // A target, not a star (a star reads as "favourite").
     return IconButton(
       isSelected: selected,
-      icon: const Icon(Icons.star_outline),
-      selectedIcon: const Icon(Icons.star),
+      icon: const Icon(Icons.location_searching),
+      selectedIcon: Icon(Icons.my_location, color: scheme.primary),
       tooltip: selected
-          ? 'The unit follows this room. Tap to stop'
-          : 'Make the unit follow this room',
+          ? 'MyZone: the unit follows this room\'s temperature'
+          : 'Make this room MyZone (the unit follows its temperature)',
       onPressed: enabled
           ? () {
               HapticFeedback.selectionClick();

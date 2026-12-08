@@ -164,9 +164,18 @@ void main() {
     await close(tester);
   });
 
-  testWidgets('Comfort explains quiet night uses the fan', (tester) async {
+  testWidgets('Comfort explains quiet night (info button) uses the fan', (
+    tester,
+  ) async {
     await launch(tester, size: const Size(1280, 1600));
+    // Behind the info button, so the section stays compact.
+    expect(find.textContaining('runs just the fan'), findsNothing);
+    await tester.tap(find.byTooltip('About Quiet night'));
+    await tester.pumpAndSettle();
     expect(find.textContaining('runs just the fan'), findsOneWidget);
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('runs just the fan'), findsNothing);
     await close(tester);
   });
 
