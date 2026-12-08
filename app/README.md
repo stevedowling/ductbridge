@@ -61,7 +61,8 @@ older versions.
     fan), cool enough, too warm, minimum minutes between switches, and per
     room: ignore, or its own margins.
   - **Auto fan tuning** (MyFan): the speed thresholds, with reset to
-    defaults.
+    defaults, and room weights (needs ductbridge 0.14): the open rooms'
+    total weight caps the speed, so a small room alone stays quiet.
   - **Zone balancing**: each zone's damper limits (min/max, 5 % steps), an
     installer setting. A constant zone's maximum can only be raised. The
     values shown are what the control box reports; a change shows once

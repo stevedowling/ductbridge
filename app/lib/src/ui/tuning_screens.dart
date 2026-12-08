@@ -418,13 +418,20 @@ const smartFanDefaults = <String, Object?>{
   'hysteresis': 5.0,
   'worstHigh': 1.5,
   'worstMedium': 0.5,
+  'weights': <String, Object?>{},
+  'weightLowMax': 0.0,
+  'weightMediumMax': 0.0,
+  'weightByDamper': false,
 };
 
 /// Settings → Auto fan tuning (room-sensor fan, MyFan): how ductbridge picks the speed.
 class SmartFanScreen extends StatefulWidget {
-  const SmartFanScreen({super.key, required this.admin});
+  const SmartFanScreen({super.key, required this.admin, this.zones = const []});
 
   final DuctbridgeAdmin admin;
+
+  /// The system's zones (for room weights).
+  final List<Zone> zones;
 
   @override
   State<SmartFanScreen> createState() => _SmartFanState();
@@ -456,6 +463,86 @@ class _SmartFanState extends _SectionState<SmartFanScreen> {
     unit: unit,
     onChanged: (v) => set(key, v),
   );
+
+  Map<String, Object?> get _weights {
+    final w = edit!['weights'];
+    return w is Map<String, Object?> ? w : <String, Object?>{};
+  }
+
+  void _weight(int zone, double? value) {
+    final w = Map<String, Object?>.of(_weights);
+    if (value == null) {
+      w.remove('$zone');
+    } else {
+      w['$zone'] = value;
+    }
+    set('weights', w);
+  }
+
+  List<Widget> _roomWeights(BuildContext context) {
+    final low = _d(edit!['weightLowMax'], 0);
+    final medium = _d(edit!['weightMediumMax'], 0);
+    return [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
+        child: Text(
+          'Room weights',
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+      ),
+      const Padding(
+        padding: EdgeInsets.all(16),
+        child: Text(
+          'Caps the speed by which rooms are open, so a small room on its own '
+          'stays quiet. The open rooms\' weights are added up; both limits 0 '
+          'means no cap.',
+        ),
+      ),
+      NumberStepper(
+        label: 'Low only up to',
+        help: 'Total weight of the open rooms',
+        value: low,
+        min: 0,
+        max: 1000,
+        step: 5,
+        onChanged: (v) {
+          set('weightLowMax', v);
+          if (v > medium) set('weightMediumMax', v);
+        },
+      ),
+      NumberStepper(
+        label: 'Medium at most up to',
+        help: 'Above this, high is allowed',
+        value: medium,
+        min: 0,
+        max: 1000,
+        step: 5,
+        onChanged: (v) {
+          set('weightMediumMax', v);
+          if (v < low) set('weightLowMax', v);
+        },
+      ),
+      SwitchListTile(
+        title: const Text('Count by damper'),
+        subtitle: const Text(
+          'A room without a sensor counts by its damper: at 50 % it counts '
+          'half its weight',
+        ),
+        value: edit!['weightByDamper'] == true,
+        onChanged: (v) => set('weightByDamper', v),
+      ),
+      for (final z in widget.zones)
+        NumberStepper(
+          label: z.name,
+          help: _weights['${z.number}'] == null ? 'Default' : null,
+          value: _d(_weights['${z.number}'], 100),
+          min: 0,
+          max: 100,
+          step: 5,
+          onChanged: (v) => _weight(z.number, v == 100 ? null : v),
+        ),
+    ];
+  }
 
   @override
   Widget form(BuildContext context) {
@@ -508,10 +595,15 @@ class _SmartFanState extends _SectionState<SmartFanScreen> {
           unit: ' °',
         ),
         _n('worstHigh', 'High when a room is off by', 0, 10, 0.1, unit: ' °'),
+        // Room weights need ductbridge 0.14 (older ones refuse the keys).
+        if (edit!.containsKey('weights')) ..._roomWeights(context),
         Padding(
           padding: const EdgeInsets.all(16),
           child: OutlinedButton(
-            onPressed: () => save(Map.of(smartFanDefaults)),
+            onPressed: () => save({
+              for (final e in smartFanDefaults.entries)
+                if (edit!.containsKey(e.key)) e.key: e.value,
+            }),
             child: const Text('Reset to defaults'),
           ),
         ),

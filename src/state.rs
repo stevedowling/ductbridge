@@ -81,6 +81,18 @@ pub struct MyFanSettings {
     pub worst_high: f32,
     /// °C off for the worst open sensor zone to force at least medium.
     pub worst_medium: f32,
+    /// Room weights (zone number → 0–100; a zone not listed weighs 100).
+    /// The open rooms' total caps the speed (`weight_low_max`,
+    /// `weight_medium_max`), so a small room alone cannot run it on high.
+    pub weights: BTreeMap<u8, f32>,
+    /// Total weight of the open rooms up to which the fan stays low.
+    pub weight_low_max: f32,
+    /// Total weight up to which the fan stays at most medium (0 with
+    /// `weight_low_max` 0: no cap while any weighted room is open).
+    pub weight_medium_max: f32,
+    /// Count a zone without a sensor by its damper percent (a zone at 50 %
+    /// counts half its weight); else every open room counts fully.
+    pub weight_by_damper: bool,
 }
 
 impl Default for MyFanSettings {
@@ -93,6 +105,10 @@ impl Default for MyFanSettings {
             hysteresis: 5.0,
             worst_high: 1.5,
             worst_medium: 0.5,
+            weights: BTreeMap::new(),
+            weight_low_max: 0.0,
+            weight_medium_max: 0.0,
+            weight_by_damper: false,
         }
     }
 }
@@ -110,6 +126,18 @@ impl MyFanSettings {
             && r(self.worst_medium, 0.0, 10.0)
             && r(self.worst_high, 0.0, 10.0)
             && self.worst_medium <= self.worst_high
+            && r(self.weight_low_max, 0.0, 1000.0)
+            && r(self.weight_medium_max, 0.0, 1000.0)
+            && self.weight_low_max <= self.weight_medium_max
+            && self
+                .weights
+                .iter()
+                .all(|(n, w)| (1..=crate::registers::MAX_ZONES).contains(n) && r(*w, 0.0, 100.0))
+    }
+
+    /// Zone `n`'s weight (100 when not set).
+    pub fn weight(&self, n: u8) -> f32 {
+        self.weights.get(&n).copied().unwrap_or(100.0)
     }
 }
 

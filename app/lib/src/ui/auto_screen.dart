@@ -183,7 +183,10 @@ class AutoScreen extends StatelessWidget {
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
-                      builder: (_) => SmartFanScreen(admin: admin),
+                      builder: (_) => SmartFanScreen(
+                        admin: admin,
+                        zones: controller.data?.aircon.zones ?? const [],
+                      ),
                     ),
                   ),
                 ),

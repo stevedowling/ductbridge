@@ -356,6 +356,62 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('smart fan tuning: room weights and limits', (tester) async {
+    final fake = await launch(tester, store: _store(login: _login));
+    await _openSettings(tester);
+    await _openTile(tester, 'Auto fan tuning');
+    Finder step(String label, String tip) => find.descendant(
+      of: find.ancestor(of: find.text(label), matching: find.byType(ListTile)),
+      matching: find.byTooltip(tip),
+    );
+    final room = step('Zone 2', 'Less');
+    await tester.scrollUntilVisible(room, 200);
+    await tester.pumpAndSettle();
+    await tester.tap(room);
+    await tester.pumpAndSettle();
+    final low = step('Low only up to', 'More');
+    await tester.ensureVisible(low);
+    await tester.pumpAndSettle();
+    await tester.tap(low);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Count by damper'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    final f = fake.settingsBodies.single['myFan'] as Map;
+    expect(f['weights'], {'2': 95.0});
+    expect((f['weightLowMax'], f['weightMediumMax']), (5.0, 5.0));
+    expect(f['weightByDamper'], true);
+    await close(tester);
+  });
+
+  testWidgets('smart fan tuning: no room weights on an older ductbridge', (
+    tester,
+  ) async {
+    final fake = await launch(tester, store: _store(login: _login));
+    final f = fake.settings['myFan'] as Map<String, Object?>;
+    for (final k in [
+      'weights',
+      'weightLowMax',
+      'weightMediumMax',
+      'weightByDamper',
+    ]) {
+      f.remove(k);
+    }
+    await _openSettings(tester);
+    await _openTile(tester, 'Auto fan tuning');
+    expect(find.text('Room weights'), findsNothing);
+    final reset = find.text('Reset to defaults');
+    await tester.ensureVisible(reset);
+    await tester.pumpAndSettle();
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    final sent = fake.settingsBodies.single['myFan'] as Map;
+    expect(sent.containsKey('weights'), isFalse);
+    expect(sent['band'], 1.0);
+    await close(tester);
+  });
+
   testWidgets('smart fan tuning: step and reset to defaults', (tester) async {
     final fake = await launch(tester, store: _store(login: _login));
     (fake.settings['myFan'] as Map)['band'] = 2.5;

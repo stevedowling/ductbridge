@@ -898,8 +898,17 @@ pub(crate) fn my_fan_speed(
     let mut total = 0.0;
     let mut worst: f32 = 0.0;
     let mut parts = Vec::new();
+    let mut weight = 0.0;
     let count = v.zone_count().max(1) as f32;
     for z in &zones(v) {
+        if z.open() {
+            let share = if cfg.weight_by_damper && !z.has_sensor {
+                (z.p[1] & 0x7F).min(100) as f32 / 100.0
+            } else {
+                1.0
+            };
+            weight += cfg.weight(z.n) * share;
+        }
         let demand = if !z.open() {
             0.0
         } else if !z.has_sensor {
@@ -960,11 +969,24 @@ pub(crate) fn my_fan_speed(
             speed = speed.max(FAN_MEDIUM);
         }
     }
+    // Room weights: the open rooms' total caps the speed, last, so a small
+    // room alone stays quiet however far off it is.
+    let cap = if weight <= cfg.weight_low_max {
+        FAN_LOW
+    } else if weight <= cfg.weight_medium_max {
+        FAN_MEDIUM
+    } else {
+        FAN_HIGH
+    };
+    let capped = speed > cap;
+    speed = speed.min(cap);
     let name = ["", "low", "medium", "high"][speed as usize];
     (
         speed,
         format!(
-            "MyFan: {name} (average {avg:.0}, worst zone {worst:.1} °C off; {})",
+            "MyFan: {name} (average {avg:.0}, worst zone {worst:.1} °C off, \
+             open weight {weight:.0}{}; {})",
+            if capped { ", capped" } else { "" },
             parts.join(" ")
         ),
     )
@@ -2283,6 +2305,83 @@ mod tests {
     }
 
     #[test]
+    fn my_fan_room_weights_cap_the_speed() {
+        // Lounge (zone 1) weighs 60, a bedroom (zone 2) 15; low up to 25,
+        // medium up to 50.
+        let weighted = || {
+            let mut app = myfan();
+            app.my_fan.weights = [(1, 60.0), (2, 15.0)].into_iter().collect();
+            app.my_fan.weight_low_max = 25.0;
+            app.my_fan.weight_medium_max = 50.0;
+            app
+        };
+        let cool_low = sf(true, MODE_COOL, FAN_LOW, 25.0, 0);
+        let mut t = [25.0; 8];
+        t[0] = 29.0;
+        t[1] = 29.0;
+        let only = |n: usize| {
+            let mut o = [false; 8];
+            o[n] = true;
+            o
+        };
+        // The bedroom alone, 4 °C too warm: capped at low (no write).
+        assert_eq!(fan_for(&cool_low, &eight(only(1), t), weighted()), None);
+        assert_eq!(
+            fan_for(
+                &sf(true, MODE_COOL, FAN_HIGH, 25.0, 0),
+                &eight(only(1), t),
+                weighted()
+            ),
+            Some(FAN_LOW),
+            "a running high is brought down"
+        );
+        // The lounge alone: high.
+        assert_eq!(
+            fan_for(&cool_low, &eight(only(0), t), weighted()),
+            Some(FAN_HIGH)
+        );
+        // The bedroom and zone 3 (default weight 100): high.
+        let mut o = only(1);
+        o[2] = true;
+        assert_eq!(fan_for(&cool_low, &eight(o, t), weighted()), Some(FAN_HIGH));
+        // Medium cap: the bedroom plus a room weighing 30 (total 45).
+        let mut app = weighted();
+        app.my_fan.weights.insert(3, 30.0);
+        assert_eq!(fan_for(&cool_low, &eight(o, t), app), Some(FAN_MEDIUM));
+        // Defaults (no limits): unchanged behaviour.
+        assert_eq!(
+            fan_for(&cool_low, &eight(only(1), t), myfan()),
+            Some(FAN_HIGH)
+        );
+    }
+
+    #[test]
+    fn my_fan_weights_can_count_damper_percent() {
+        // Two zones without sensors, all vent-like demand: zone 1 at 40 %,
+        // zone 2 at 100 %, closed rest; weights 50 each; low up to 60.
+        let zs: Vec<String> = [(1, true, 40), (2, true, 100)]
+            .into_iter()
+            .map(|(n, o, pc)| z(n, o, pc, false, 25.0, None))
+            .chain((3..=8).map(|n| z(n, false, 0, false, 25.0, None)))
+            .collect();
+        let app = |by_damper: bool| {
+            let mut app = myfan();
+            app.my_fan.weights = (1..=8).map(|n| (n, 50.0)).collect();
+            app.my_fan.weight_low_max = 60.0;
+            app.my_fan.weight_medium_max = 90.0;
+            app.my_fan.low_max = 5.0;
+            app.my_fan.medium_max = 10.0;
+            app.my_fan.weight_by_damper = by_damper;
+            app
+        };
+        let vent_low = sf(true, MODE_VENT, FAN_LOW, 25.0, 0);
+        // Fully counted: 100 > 90 → high allowed.
+        assert_eq!(fan_for(&vent_low, &zs, app(false)), Some(FAN_HIGH));
+        // By damper: 20 + 50 = 70 → at most medium.
+        assert_eq!(fan_for(&vent_low, &zs, app(true)), Some(FAN_MEDIUM));
+    }
+
+    #[test]
     fn my_fan_shares_my_autos_status_write() {
         let zones = [
             z(1, true, 100, true, 20.0, Some(24.5)),
@@ -2329,5 +2428,19 @@ mod tests {
         };
         assert!(app.normalize().iter().any(|f| f.contains("MyFan")));
         assert!(app.my_fan.valid());
+        let s = crate::state::MyFanSettings {
+            weight_low_max: 60.0,
+            ..Default::default()
+        };
+        assert!(!s.valid(), "weight low above medium");
+        let mut s = crate::state::MyFanSettings::default();
+        s.weights.insert(11, 50.0);
+        assert!(!s.valid(), "zone 11");
+        let mut s = crate::state::MyFanSettings::default();
+        s.weights.insert(3, 101.0);
+        assert!(!s.valid(), "weight above 100");
+        s.weights.insert(3, 0.0);
+        assert!(s.valid());
+        assert_eq!((s.weight(3), s.weight(4)), (0.0, 100.0));
     }
 }

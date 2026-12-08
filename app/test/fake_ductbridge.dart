@@ -66,6 +66,10 @@ class FakeDuctbridge extends http.BaseClient {
       'hysteresis': 5.0,
       'worstHigh': 1.5,
       'worstMedium': 0.5,
+      'weights': <String, Object?>{},
+      'weightLowMax': 0.0,
+      'weightMediumMax': 0.0,
+      'weightByDamper': false,
     },
     'diagnostics': <String, Object?>{'missingHours': 6.0},
   };
