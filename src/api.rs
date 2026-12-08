@@ -579,6 +579,7 @@ pub fn set_aircon(query: &str, st: &BusState, now: Instant) -> Result<Plan, Stri
             }
         }
     }
+    my_zone_rules(&v, &plan.writes)?;
     // A client write to a register quiet night is still changing wins: drop
     // those steps so a retry can never undo the user's value.
     if let Some(t) = app.quiet_night_transition.as_mut() {
@@ -596,6 +597,31 @@ pub fn set_aircon(query: &str, st: &BusState, now: Instant) -> Result<Plan, Stri
         plan.app = Some(app);
     }
     Ok(plan)
+}
+
+/// MyZone can be moved to another room but not switched off, and its room
+/// cannot be closed: the real (legacy) box ignored both, so a client got
+/// `ack` for a change that never happened.
+fn my_zone_rules(v: &View, writes: &[Record]) -> Result<(), String> {
+    let current = v.desired(SystemStatus::REG, 0).map_or(0, |r| r.payload[4]);
+    let status = writes.iter().find(|w| w.register == SystemStatus::REG);
+    let my_zone = status.map_or(current, |w| w.payload[4]);
+    if current != 0 && my_zone == 0 {
+        return Err("MyZone cannot be switched off: make another room MyZone instead".into());
+    }
+    for w in writes.iter().filter(|w| w.register == ZoneState::REG) {
+        let n = w.payload[0];
+        let was_open = v
+            .desired(ZoneState::REG, n)
+            .and_then(|r| ZoneState::decode(r).ok())
+            .is_some_and(|z| z.open);
+        if n == my_zone && was_open && w.payload[1] & 0x80 == 0 {
+            return Err(format!(
+                "zone {n} is MyZone and cannot be closed: make another room MyZone first"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn rename_system(fields: &Map<String, Value>, app: &mut AppState) -> Result<(), String> {
@@ -954,6 +980,15 @@ pub(crate) mod tests {
     use std::time::Instant;
 
     /// Bus state for unit 07:abcde with 2 zones; zone 2 has a sensor.
+    /// [`state`] with zone 2 (the sensor zone) open and MyZone.
+    pub(crate) fn state_my_zone_2() -> BusState {
+        let mut st = state();
+        let u = st.unit.unwrap();
+        st.registers.get_mut(&(u.0, u.1, 0x05, 0)).unwrap().payload[4] = 2;
+        st.registers.get_mut(&(u.0, u.1, 0x03, 2)).unwrap().payload[1] |= 0x80;
+        st
+    }
+
     pub(crate) fn state() -> BusState {
         let (mut b, h) = Bridge::new(TxMode::ListenOnly, Instant::now());
         let recs = [
@@ -1555,6 +1590,20 @@ pub(crate) mod tests {
         for r in &w {
             ZoneState::decode(r).unwrap();
         }
+    }
+
+    #[test]
+    fn my_zone_can_move_but_not_be_switched_off_or_closed() {
+        // No MyZone yet: 0 and closing zones are fine.
+        sa(&q(r#"{"ac1":{"info":{"myZone":0}}}"#), &state()).unwrap();
+        let st = state_my_zone_2();
+        let e = sa(&q(r#"{"ac1":{"info":{"myZone":0}}}"#), &st).unwrap_err();
+        assert!(e.contains("cannot be switched off"), "{e}");
+        let e = sa(&q(r#"{"ac1":{"zones":{"z02":{"state":"close"}}}}"#), &st).unwrap_err();
+        assert!(e.contains("zone 2 is MyZone"), "{e}");
+        // Another zone closes; MyZone's own zone takes other changes.
+        sa(&q(r#"{"ac1":{"zones":{"z01":{"state":"close"}}}}"#), &st).unwrap();
+        sa(&q(r#"{"ac1":{"zones":{"z02":{"setTemp":22}}}}"#), &st).unwrap();
     }
 
     #[test]

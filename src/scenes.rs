@@ -449,6 +449,14 @@ pub fn reset_scene(query: &str, st: &BusState) -> Result<Plan, String> {
     })
 }
 
+/// MyZone as the box reports it (0: none or not reported).
+fn my_zone(st: &BusState) -> u8 {
+    use crate::registers::SystemStatus;
+    st.unit
+        .and_then(|(t, u)| st.registers.get(&(t, u, SystemStatus::REG, 0)))
+        .map_or(0, |r| r.payload[4])
+}
+
 /// Does zone `n` exist and have a temperature sensor, per the box?
 fn zone_info(st: &BusState, n: u8) -> Option<bool> {
     let (t, u) = st.unit?;
@@ -465,6 +473,9 @@ fn scene_request(st: &BusState, scene: &Value) -> Result<(Value, Vec<String>), S
         .ok_or("scene has no aircon settings")?;
     let mut skipped = Vec::new();
     let mut info = Map::new();
+    // MyZone cannot be switched off and its room cannot be closed (see
+    // `api::set_aircon`): such settings are left out, not the whole scene.
+    let current_my_zone = my_zone(st);
     if let Some(i) = ac.get("info").and_then(Value::as_object) {
         for k in [
             "state",
@@ -491,12 +502,20 @@ fn scene_request(st: &BusState, scene: &Value) -> Result<(Value, Vec<String>), S
                         skipped.push(format!("MyZone {n} (no sensor)"));
                         continue;
                     }
+                    if n == 0 && current_my_zone != 0 {
+                        skipped.push("MyZone off (it can only be moved)".into());
+                        continue;
+                    }
                 }
                 _ => {}
             }
             info.insert(k.to_string(), v.clone());
         }
     }
+    let final_my_zone = info
+        .get("myZone")
+        .and_then(Value::as_u64)
+        .map_or(current_my_zone, |n| n as u8);
     let mut zones = Map::new();
     if let Some(zs) = ac.get("zones").and_then(Value::as_object) {
         for (key, z) in zs {
@@ -511,6 +530,10 @@ fn scene_request(st: &BusState, scene: &Value) -> Result<(Value, Vec<String>), S
             for k in ["state", "value", "setTemp"] {
                 let Some(v) = z.get(k) else { continue };
                 if k == "setTemp" && !sensor {
+                    continue;
+                }
+                if k == "state" && v == "close" && n != 0 && n == final_my_zone {
+                    skipped.push(format!("closing zone {n} (it is MyZone)"));
                     continue;
                 }
                 out.insert(k.to_string(), v.clone());
@@ -714,6 +737,25 @@ mod tests {
     /// zone 2 with one (see `api::tests::state`).
     fn ready() -> BusState {
         crate::api::tests::state()
+    }
+
+    #[test]
+    fn a_scene_leaves_out_switching_myzone_off_and_closing_its_room() {
+        let st = crate::api::tests::state_my_zone_2();
+        let scene = serde_json::json!({"aircons":{"ac1":{
+            "info":{"myZone":0,"setTemp":22},
+            "zones":{"z01":{"state":"close"},"z02":{"state":"close"}}}}});
+        let p = super::apply(&st, "scene t", &scene, false, Instant::now()).unwrap();
+        let w = writes(&p);
+        // Status written with MyZone still 2; zone 1 closed; zone 2 untouched.
+        assert!(
+            w.iter()
+                .any(|r| r.starts_with("0701abcde05") && &r[19..21] == "02"),
+            "{w:?}"
+        );
+        assert!(w.iter().any(|r| r.starts_with("0701abcde0301")), "{w:?}");
+        assert!(!w.iter().any(|r| r.starts_with("0701abcde0302")), "{w:?}");
+        assert_eq!(p.warnings.len(), 2, "{:?}", p.warnings);
     }
 
     fn local(minute: u16, weekday: u8, day: u32) -> Option<Local> {

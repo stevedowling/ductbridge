@@ -67,9 +67,9 @@ packaging/        systemd unit, example config, INSTALL.md, pitest.py (on-Pi che
 app/              Flutter companion app (Android, iOS, Linux); see app/README.md
 .github/workflows/ci.yml        fmt, clippy, test, aarch64 cross-build (PRs; on main only to release);
                                 a Markdown-only push to a PR skips it if the last commit passed
-.github/workflows/app.yml       app: format, analyze, test; Linux (+.deb), APK (Gradle cache), iOS builds (app PRs)
+.github/workflows/app.yml       app: format, analyze, test; Linux (+.deb, AppImage), APK (Gradle cache), iOS builds (app PRs)
 .github/workflows/release.yml   merge to main: if v<Cargo version> is new, ci.yml, tag + release; else nothing
-.github/workflows/app-release.yml  merge to main touching app/: if app-v<pubspec> is new, app.yml (no iOS), release (APK, .deb, tarball)
+.github/workflows/app-release.yml  merge to main touching app/: if app-v<pubspec> is new, app.yml (no iOS), release (APK, .deb, AppImage, tarball)
 ```
 
 ## Protocol facts (confirmed)
@@ -250,7 +250,10 @@ PyPI client. Behaviour worth knowing:
   Anything for an older sequence number is ignored. 30 s TTL as a backstop.
   Carried writes keep their tags across a reset.
 - `json` parameter: parsed raw first (literal `+`), then percent/form-
-  decoded. Keys next to `aircons` are rejected. Range checks apply to
+  decoded. Keys next to `aircons` are rejected. MyZone can be moved but
+  not switched off (`myZone: 0` while one is set) and its open room cannot
+  be closed (`api::my_zone_rules`, ack false; the real legacy box ignored
+  both); scenes leave such settings out with a warning. Range checks apply to
   client-sent setpoints; an unchanged setpoint is resent as the box reported
   it. Zone keys must be the canonical `z01`–`z10` (aliases like `z1`
   would write a zone twice).
@@ -651,7 +654,9 @@ Each logs a line containing "unverified" when it acts.
 
 ## Companion app (`app/`)
 
-Flutter (3.50, `package:material_ui`), Android, iOS and Linux. Uses the
+Flutter (3.50, `package:material_ui`), Android, iOS and Linux (prefers X11/
+XWayland: native Wayland drew far too big on KDE with fractional scaling;
+comfort switch descriptions sit behind info buttons). Uses the
 tablet API (`getSystemData`, `setAircon`, `runScene`, `setScene`,
 and `setMonitor`, which needs ductbridge 0.11; renames go through
 `setAircon` `system.name`, not `/setMySystem`, so ductbridge's

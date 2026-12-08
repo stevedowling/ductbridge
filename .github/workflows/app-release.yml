@@ -2,8 +2,8 @@ name: App release
 
 # On every merge to main that touches the app: if the version in
 # app/pubspec.yaml has no app-v tag yet, run the app checks and builds
-# (without iOS), tag it and publish a release with the APK, the Linux .deb
-# and bundle. Otherwise nothing is built (the pull request was checked).
+# (without iOS), tag it and publish a release with the APK, the Linux .deb,
+# AppImage and bundle. Otherwise nothing is built (the pull request was checked).
 on:
   push:
     branches: [main]
@@ -63,8 +63,9 @@ jobs:
           pattern: ductbridge-app-*
           path: dist
           merge-multiple: true
-      - name: Name the APK and the .deb
+      - name: Name the APK, the .deb and the AppImage
         run: |
+          mv dist/ductbridge-app-x86_64.AppImage "dist/ductbridge-${{ needs.version.outputs.tag }}-x86_64.AppImage"
           mv dist/app-release.apk "dist/ductbridge-${{ needs.version.outputs.tag }}.apk"
           mv dist/ductbridge-app_amd64.deb "dist/ductbridge-${{ needs.version.outputs.tag }}_amd64.deb"
       - uses: softprops/action-gh-release@v3
@@ -76,4 +77,5 @@ jobs:
           files: |
             dist/*.apk
             dist/*.deb
+            dist/*.AppImage
             dist/*.tar.gz

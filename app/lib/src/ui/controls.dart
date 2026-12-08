@@ -265,37 +265,33 @@ class FeatureList extends StatelessWidget {
   Widget build(BuildContext context) {
     final tiles = <Widget>[
       if (info.freshAir != null)
-        SwitchListTile(
-          secondary: const Icon(Icons.eco_outlined),
-          title: const Text('Fresh air'),
+        _FeatureTile(
+          icon: Icons.eco_outlined,
+          title: 'Fresh air',
           value: info.freshAir!,
           onChanged: controller.setFreshAir,
         ),
       if (info.climateControl != null)
-        SwitchListTile(
-          secondary: const Icon(Icons.thermostat_auto_outlined),
-          title: const Text('Climate control'),
-          subtitle: const Text(
-            'While heating or cooling, the main temperature follows the '
-            'room furthest from its setting (it becomes MyZone).',
-          ),
+        _FeatureTile(
+          icon: Icons.thermostat_auto_outlined,
+          title: 'Climate control',
+          help:
+              'While heating or cooling, the main temperature follows the '
+              'room furthest from its setting (it becomes MyZone).',
           value: info.climateControl!,
           onChanged: controller.setClimateControl,
         ),
       if (info.quietNight != null)
-        SwitchListTile(
-          secondary: const Icon(Icons.bedtime_outlined),
-          title: const Text('Quiet night'),
-          subtitle: Text(
-            info.quietNightRunning
-                ? 'Running now'
-                : 'Overnight, once every room is cool enough, stops cooling '
-                      'and runs just the fan, which is quieter and saves power '
-                      'but lets humidity rise. Or, if set in Settings → Quiet '
-                      'night, keeps cooling on low fan instead. Cooling comes '
-                      'back if a room gets too warm; your settings return in '
-                      'the morning.',
-          ),
+        _FeatureTile(
+          icon: Icons.bedtime_outlined,
+          title: 'Quiet night',
+          status: info.quietNightRunning ? 'Running now' : null,
+          help:
+              'Overnight, once every room is cool enough, stops cooling and '
+              'runs just the fan, which is quieter and saves power but lets '
+              'humidity rise. Or, if set in Settings → Quiet night, keeps '
+              'cooling on low fan instead. Cooling comes back if a room gets '
+              'too warm; your settings return in the morning.',
           value: info.quietNight!,
           onChanged: controller.setQuietNight,
         ),
@@ -304,6 +300,62 @@ class FeatureList extends StatelessWidget {
     return Section(
       title: 'Comfort',
       child: Card.filled(child: Column(children: tiles)),
+    );
+  }
+}
+
+/// A comfort switch: one line, with its explanation behind an info button
+/// so the section stays compact.
+class _FeatureTile extends StatelessWidget {
+  const _FeatureTile({
+    required this.icon,
+    required this.title,
+    required this.value,
+    required this.onChanged,
+    this.help,
+    this.status,
+  });
+
+  final IconData icon;
+  final String title;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+  final String? help;
+  final String? status;
+
+  @override
+  Widget build(BuildContext context) {
+    final help = this.help;
+    final status = this.status;
+    return SwitchListTile(
+      secondary: Icon(icon),
+      title: Row(
+        children: [
+          Flexible(child: Text(title)),
+          if (help != null)
+            IconButton(
+              icon: const Icon(Icons.info_outline, size: 20),
+              tooltip: 'About $title',
+              visualDensity: VisualDensity.compact,
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: Text(title),
+                  content: Text(help),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('OK'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+      subtitle: status == null ? null : Text(status),
+      value: value,
+      onChanged: onChanged,
     );
   }
 }
