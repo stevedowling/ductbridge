@@ -902,6 +902,11 @@ impl Bridge {
                         );
                     }
                 }
+                Event::BusyTimedOut => {
+                    log_warn!(
+                        "control box said CAN2 in use but sent nothing after it; polling again"
+                    );
+                }
                 Event::LegacyNote { warn, msg } => {
                     if warn {
                         log_warn!("{msg}");
@@ -1226,24 +1231,27 @@ mod tests {
         String::from_utf8(encode(p)).unwrap()
     }
 
-    /// The control box's side of a normal startup for unit abcde.
+    /// The control box's side of a normal startup for unit abcde: no reply
+    /// to the global flush, the registers in reply to the dump request.
     fn startup_script() -> Vec<String> {
         vec![
             fr("Ping"),
             fr("CAN2 in use"),
             fr("Ping"),
-            fr("getCAN 1 0703abcde0602030100000000"),
+            fr("Ping"),
+            fr("getCAN 1 0703abcde0602030100000000 0703abcde0501010330000100 0703abcde0301e40030000000"),
             fr("Ping"),
             fr("Ping"),
-            fr("getCAN 1 0703abcde0501010330000100 0703abcde0301e40030000000"),
+            fr("getCAN 1 "),
             fr("Ping"),
             fr("Ping"),
         ]
     }
 
-    const STARTUP_REPLIES: [&str; 6] = [
+    const STARTUP_REPLIES: [&str; 7] = [
         "getSystemData",
         "setCAN 0701000000600000000000000",
+        "setCAN 0801000000600000000000000 0801000000236000000000000",
         "ackCAN 1",
         "setCAN 0701abcde0700000000000000 0701abcde0600000000000000",
         "ackCAN 1",
@@ -1263,15 +1271,15 @@ mod tests {
     fn active_startup_over_mock_link() {
         let (link, _b, h) = run_script(TxMode::Active, &startup_script(), false);
         assert_eq!(link.sent(), STARTUP_REPLIES);
-        // Every reply was sent straight after a Ping (chunks 1,3,5,6,8,9).
-        assert_eq!(link.sent_after, [1, 3, 5, 6, 8, 9]);
+        // Every reply was sent straight after a Ping (chunks 1,3,4,6,7,9,10).
+        assert_eq!(link.sent_after, [1, 3, 4, 6, 7, 9, 10]);
         let st = h.snapshot();
         assert_eq!(st.phase, Some(Phase::Steady));
         assert_eq!(st.unit, Some((0x07, 0xabcde)));
         assert_eq!(st.registers.len(), 3);
         assert!(st.is_online((0x07, 0xabcde), Instant::now()));
-        assert_eq!(st.stats.pings, 6);
-        assert_eq!(st.stats.tx_frames, 6);
+        assert_eq!(st.stats.pings, 7);
+        assert_eq!(st.stats.tx_frames, 7);
         assert_eq!(st.stats.foreign_tablet_frames, 0);
     }
 
@@ -1280,7 +1288,7 @@ mod tests {
         let (link, _b, h) = run_script(TxMode::Active, &startup_script(), true);
         assert_eq!(link.sent(), STARTUP_REPLIES);
         let st = h.snapshot();
-        assert_eq!(st.stats.echoes, 6);
+        assert_eq!(st.stats.echoes, 7);
         assert_eq!(st.stats.foreign_tablet_frames, 0);
         assert_eq!(st.phase, Some(Phase::Steady));
     }
@@ -1410,9 +1418,13 @@ mod tests {
         let mut link = MockLink::new(&chunks);
         run(&mut link, &mut b).unwrap();
         let sent = link.sent();
-        // Startup is unchanged; the write goes out only once Steady.
-        assert_eq!(sent[..5], STARTUP_REPLIES[..5]);
-        assert_eq!(sent[5], "setCAN 0701123450600000000000000");
+        // Startup is unchanged; the write goes out only once Steady, after
+        // the session's own firmware ack and unit flush.
+        assert_eq!(sent[..4], STARTUP_REPLIES[..4]);
+        assert_eq!(
+            sent[4],
+            "setCAN 0701abcde0700000000000000 0701abcde0600000000000000 0701123450600000000000000"
+        );
     }
 
     #[test]
@@ -1447,9 +1459,16 @@ mod tests {
         let mut link = MockLink::new(&chunks);
         run(&mut link, &mut b).unwrap();
         let sent = link.sent();
-        assert_eq!(sent[..5], STARTUP_REPLIES[..5]);
+        assert_eq!(sent[..4], STARTUP_REPLIES[..4]);
         // Zone 1 merged to its latest value; zone 2 kept.
-        assert_eq!(sent[5], format!("setCAN {} {}", zone(1, 40), zone(2, 50)));
+        assert_eq!(
+            sent[4],
+            format!(
+                "setCAN 0701abcde0700000000000000 0701abcde0600000000000000 {} {}",
+                zone(1, 40),
+                zone(2, 50)
+            )
+        );
     }
 
     const ON: &str = "0701abcde0501010330000100";
@@ -1629,7 +1648,10 @@ mod tests {
         let chunks: Vec<&str> = script.iter().map(String::as_str).collect();
         let mut link = MockLink::new(&chunks);
         run(&mut link, &mut b).unwrap();
-        assert_eq!(link.sent()[5], format!("setCAN {OFF}"));
+        assert_eq!(
+            link.sent()[4],
+            format!("setCAN 0701abcde0700000000000000 0701abcde0600000000000000 {OFF}")
+        );
         // Confirmed with a reflecting report after the reset: cleared,
         // because the carried write kept seq 1.
         b.on_bytes(&report("00010330000100"), t);

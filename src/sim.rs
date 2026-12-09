@@ -3,7 +3,8 @@
 //!
 //! It speaks the bus protocol as the CB does (per the aa_interop spec and
 //! observed traffic): Ping about once a second, `CAN2 in use` in answer to
-//! `getSystemData`, the register dump on flush requests, and `getCAN 1`
+//! `getSystemData`, no reply to the 07 global flush and the register dump on
+//! the dump request or a unit flush, and `getCAN 1`
 //! replies that apply register 05 / 03 writes. Zone temperatures drift
 //! towards their setpoints while the unit runs, so features such as climate
 //! control and MyAuto have something to do.
@@ -24,7 +25,7 @@ use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};
 
 use crate::frame::{encode, Decoder};
-use crate::record::{parse_list, Record, DEST_CB};
+use crate::record::{parse_list, Record, DEST_CB, UNIT_AIRCON};
 
 /// Placeholder unit (never a real system's id).
 pub const SIM_UNIT: (u8, u32) = (0x07, 0xabcde);
@@ -390,9 +391,14 @@ impl SimBox {
                 continue;
             }
             match w.register {
-                // Global flush: announce the unit. Unit flush: full dump.
-                0x06 if w.uid == 0 => out.push(self.record_for((0x06, 0))),
-                0x06 if w.uid == SIM_UNIT.1 => out.extend(self.full_dump()),
+                // As cb-daemon saw on a MyAir5 box: the 07 global flush gets
+                // no reply, the 08 dump request and a unit flush get the
+                // firmware announcement and every register.
+                0x06 if w.uid == 0 && w.unit_type == UNIT_AIRCON => return,
+                0x06 if w.uid == 0 || w.uid == SIM_UNIT.1 => {
+                    out.push(self.record_for((0x06, 0)));
+                    out.extend(self.full_dump());
+                }
                 0x05 if w.uid == SIM_UNIT.1 => {
                     let keep = self.status[6];
                     self.status = w.payload;

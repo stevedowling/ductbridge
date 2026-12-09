@@ -4,7 +4,7 @@
 //! tables. A few of the spec's worked examples disagree with its tables;
 //! the tables win.
 
-use crate::record::{Record, DEST_CB};
+use crate::record::{Record, DEST_CB, UNIT_AIRCON_RF};
 
 /// Setpoint limits for writes (16–32 °C, the usual thermostat range).
 pub const MIN_SET_TEMP: f32 = 16.0;
@@ -388,6 +388,17 @@ pub fn flush(unit_type: u8, uid: u32) -> Record {
     }
 }
 
+/// The second half of the startup dump request (aa_interop `03-session.md`
+/// 3.3): a flush for unit type 08 plus a register 02 record with `0x36`.
+/// A MyAir5 box answered only this with its full register set (cb-daemon);
+/// the 07 global flush alone returned nothing there.
+pub fn dump_request() -> [Record; 2] {
+    let mut info = flush(UNIT_AIRCON_RF, 0);
+    info.register = 0x02;
+    info.payload[0] = 0x36;
+    [flush(UNIT_AIRCON_RF, 0), info]
+}
+
 /// Register 07 write: mandatory reply to a firmware announcement. Echoes the
 /// announcing unit's type and id.
 pub fn firmware_ack(announcement: &Record) -> Record {
@@ -673,6 +684,15 @@ mod tests {
         assert_eq!(
             flush(UNIT_AIRCON, 0).to_string(),
             "0701000000600000000000000"
+        );
+    }
+
+    #[test]
+    fn dump_request_matches_the_spec_token() {
+        let [a, b] = dump_request();
+        assert_eq!(
+            format!("{a} {b}"),
+            "0801000000600000000000000 0801000000236000000000000"
         );
     }
 
