@@ -632,6 +632,9 @@ Each logs a line containing "unverified" when it acts.
   implemented?), and whether it reads `lastTriggeredTimestamp` as Unix
   seconds; an event fires once when a room crosses its threshold.
 
+- `mid`/`uid` (issue 62): the official app still finds the system after
+  the upgrade (it may list it as new once), and on a legacy box accepts
+  the 12-digit `<mac>` as `info.uid`.
 - Timers: whether the original tablet also kept both running.
 - `/setMySystem` is what the app uses to rename the system (renaming
   worked from the app; the request was not checked in the log).
