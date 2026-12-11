@@ -46,6 +46,8 @@ pub struct Request {
     pub host: String,
     /// `Sec-Fetch-Site` header ("" if none; browsers only).
     pub sec_fetch_site: String,
+    /// `Origin` header ("" if none); only logged, at debug.
+    pub origin: String,
     /// Body (`Content-Length` bytes; never logged).
     pub body: String,
 }
@@ -124,6 +126,7 @@ pub fn parse_request(buf: &[u8]) -> Result<Option<Request>, (u16, String)> {
         content_type: header("Content-Type").unwrap_or_default(),
         host: header("Host").unwrap_or_default(),
         sec_fetch_site: header("Sec-Fetch-Site").unwrap_or_default(),
+        origin: header("Origin").unwrap_or_default(),
         body: String::from_utf8_lossy(&buf[start..start + len]).into_owned(),
     }))
 }
@@ -307,6 +310,7 @@ pub fn reply_bytes(r: &Reply) -> Vec<u8> {
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
+        421 => "Misdirected Request",
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
@@ -331,6 +335,22 @@ pub fn reply_bytes(r: &Reply) -> Vec<u8> {
     out
 }
 
+/// The browser headers a request carried, for the debug log (issue 44: to
+/// see whether a client app sends `Origin`, before refusing by it).
+fn browser_headers(req: &Request) -> String {
+    let mut out = String::new();
+    for (name, v) in [
+        ("Origin", &req.origin),
+        ("Sec-Fetch-Site", &req.sec_fetch_site),
+    ] {
+        if !v.is_empty() {
+            let v: String = v.chars().take(80).filter(|c| !c.is_control()).collect();
+            out.push_str(&format!(" [{name}: {v}]"));
+        }
+    }
+    out
+}
+
 /// Refusals by [`Guard`] are logged at warn at most this often; the others
 /// in between are counted.
 const REFUSAL_LOG_EVERY: Duration = Duration::from_secs(60);
@@ -351,7 +371,7 @@ impl Shield {
 
     /// `Some(reply)` if the request is refused.
     fn refuse(&self, req: &Request, now: Instant) -> Option<Reply> {
-        let why = self.guard.check(&req.host, &req.sec_fetch_site).err()?;
+        let (status, why) = self.guard.check(&req.host, &req.sec_fetch_site).err()?;
         let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
         let (last, skipped) = &mut *log;
         if last.is_none_or(|t| now.saturating_duration_since(t) >= REFUSAL_LOG_EVERY) {
@@ -372,7 +392,7 @@ impl Shield {
             *skipped += 1;
         }
         Some(Reply::json(
-            403,
+            status,
             json!({"error": format!("refused: {why} (see allowed_hosts in the ductbridge config)")})
                 .to_string(),
         ))
@@ -396,7 +416,13 @@ fn handle_conn(
     let reply = loop {
         match parse_request(&buf) {
             Ok(Some(req)) => {
-                log_debug!("http {} {}?{}", req.method, req.path, redact(&req.query));
+                log_debug!(
+                    "http {} {}?{}{}",
+                    req.method,
+                    req.path,
+                    redact(&req.query),
+                    browser_headers(&req)
+                );
                 let api = |r: &Request| route(r, handle, info, ready_wait);
                 if let Some(refused) = shield.refuse(&req, Instant::now()) {
                     break refused;
@@ -539,6 +565,22 @@ mod tests {
     /// Drive an active bridge to Steady with two zones, then serve on a
     /// loopback port and talk to it over real TCP.
     #[test]
+    fn browser_headers_are_shown_in_the_debug_log() {
+        let mut req = Request::default();
+        assert_eq!(browser_headers(&req), "");
+        req.origin = "null".into();
+        req.sec_fetch_site = "cross-site\u{7}".into();
+        assert_eq!(
+            browser_headers(&req),
+            " [Origin: null] [Sec-Fetch-Site: cross-site]"
+        );
+        let r = parse_request(b"GET / HTTP/1.1\r\nOrigin: http://a.example\r\n\r\n")
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.origin, "http://a.example");
+    }
+
+    #[test]
     fn private_query_values_are_masked_in_logs() {
         let q = "uid=abc123&fcmToken=tok:en-1&notificationVersion=V3&deviceName=Pixel%2010";
         assert_eq!(
@@ -612,12 +654,12 @@ mod tests {
         // name is refused before it reaches the API; nothing is written.
         let on = r#"/setAircon?json={"ac1":{"info":{"state":"on"}}}"#;
         let pending = h.snapshot().pending.len();
-        for headers in [
-            "Host: 10.1.2.3:2025\r\nSec-Fetch-Site: cross-site\r\n",
-            "Host: rebind.example.com:2025\r\n",
+        for (headers, want) in [
+            ("Host: 10.1.2.3:2025\r\nSec-Fetch-Site: cross-site\r\n", 403),
+            ("Host: rebind.example.com:2025\r\n", 421),
         ] {
             let (status, d) = get_with(addr, on, headers);
-            assert_eq!(status, 403, "{headers}");
+            assert_eq!(status, want, "{headers}");
             assert!(d["error"].as_str().unwrap().starts_with("refused"));
         }
         assert_eq!(h.snapshot().pending.len(), pending);

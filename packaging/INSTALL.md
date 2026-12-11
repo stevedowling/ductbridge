@@ -190,14 +190,28 @@ aircon. For access away from home use a VPN (section 9).
 
 ### Browsers and host names
 
-A web page open in a browser on your network could also send the open API
-requests. ductbridge refuses requests that the browser marks as coming from
-another site, and requests for a host name that is not local, which blocks
-DNS rebinding. Both answer 403 and are logged (at most once a minute). The
-phone apps, Home Assistant and curl are not affected when they use the Pi's
-IP address (any subnet, such as 10.0.0.0/8 or 192.168.0.0/16, and IPv6),
-`localhost`, a name without a dot, or a name ending in `.local`, `.lan`,
-`.home`, `.home.arpa`, `.internal` or `.localdomain`.
+A web page open in a browser on your network can also send requests to the
+open API. ductbridge has two checks against this, and neither is complete:
+
+- **Host names.** A page can point a domain of its own at the Pi (DNS
+  rebinding) and then read the API's replies as well. ductbridge refuses
+  requests for a host name that is not local (HTTP 421). The phone apps, Home
+  Assistant and curl are not affected when they use the Pi's IP address (any
+  subnet, such as 10.0.0.0/8 or 192.168.0.0/16, and IPv6), `localhost`, a name
+  without a dot, or a name ending in `.local`, `.lan`, `.home`, `.home.arpa`,
+  `.internal` or `.localdomain`.
+- **Cross-site requests.** ductbridge refuses requests that the browser marks
+  as coming from another site (HTTP 403). Browsers only mark requests to HTTPS
+  addresses and `localhost`, so this protects the Cloudflare tunnel, not
+  `http://<pi-address>:2025`.
+
+Not covered: a page that knows or guesses the Pi's IP address can still make
+the browser send a request to it, for example as an image, and ductbridge
+cannot tell that from an app's request. The original tablet had the same
+exposure, and the API cannot have a password because the official app and
+Home Assistant do not send one. Keep the Pi on a network where you trust the
+browsers, or on its own VLAN (above). Refusals are logged at most once a
+minute.
 
 If a client reaches the Pi by any other name, for example a Cloudflare tunnel's
 host name or a router's own domain such as `pi.fritz.box`, add it to
@@ -207,7 +221,8 @@ host name or a router's own domain such as `pi.fritz.box`, add it to
 allowed_hosts = "aircon.example.com, pi.fritz.box"
 ```
 
-The log line "refused … (Host: …)" shows the name to add. `block_cross_site =
+The log line "refused … (Host: …)" shows the name to add; the client gets HTTP
+421. `block_cross_site =
 off` and `host_check = off` switch the checks off (not recommended).
 
 In listen-only mode the API is read-only: `setAircon` answers
@@ -415,7 +430,8 @@ The companion app in [`app/`](../app/README.md) can also reach ductbridge throug
    `cloudflared` passes your host name on to ductbridge, which refuses names
    it does not know. Add it to `/etc/ductbridge.conf` and restart the service:
    `allowed_hosts = "aircon.example.com"` (see "Browsers and host names" in
-   section 7). Without it the app's remote access gets 403.
+   section 7). Without it the app's remote access fails with "Unexpected reply
+   (HTTP 421)".
 3. Create a service token (**Zero Trust** > **Access controls** > **Service credentials** > **Service Tokens**). Copy the Client ID and Client Secret: the secret is shown only once. Note its expiry.
 4. Create a self-hosted application (**Access controls** > **Applications**) for `aircon.example.com` with a policy whose action is **Service Auth** and whose rule includes that service token. With the action set to Allow instead, Access asks for a login and the app gets a redirect, which it reports as a refused token.
 5. Recommended: turn on **Strict service token authentication** (**Access controls** > **Access settings**; on by default for organizations created since October 2026). It applies to the whole organization: a bad token then gets 401/403 instead of a redirect to a login page, and only Service Auth policies let a token through.
@@ -430,7 +446,7 @@ With both a home address and remote access set up, the app tries home first (3 s
   `dialout` group (the unit file adds it).
 - `debug` log level prints every frame received and sent, and every HTTP
   request.
-- `http: refused … (Host: …)` or a client getting 403: it uses a host name
+- `http: refused … (Host: …)` or a client getting HTTP 421: it uses a host name
   ductbridge does not know. Add the name to `allowed_hosts` (section 7,
   "Browsers and host names").
 - `cannot listen on 0.0.0.0:2025`: another process has the port, or the

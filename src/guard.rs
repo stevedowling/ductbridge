@@ -3,9 +3,13 @@
 //! Assistant need, so any page a browser loads could otherwise send it
 //! `setAircon` and friends.
 //!
-//! - Cross-site requests: browsers send `Sec-Fetch-Site` with every request;
-//!   `cross-site` and `same-site` are refused. Apps, Home Assistant and curl
-//!   do not send it, and a request without it is allowed.
+//! - Cross-site requests: `Sec-Fetch-Site` `cross-site` and `same-site` are
+//!   refused. Browsers send it only to potentially trustworthy URLs (HTTPS,
+//!   localhost; Fetch Metadata spec), so this covers the Cloudflare tunnel
+//!   and localhost but not plain `http://<pi>:2025`: there a page can still
+//!   trigger a GET (e.g. an `<img>`), and no header tells it apart from an
+//!   app's request. Apps, Home Assistant and curl do not send it, and a
+//!   request without it is allowed.
 //! - DNS rebinding: a page points its own domain at the Pi, then reads the
 //!   replies too. The `Host` header then carries that public domain, so only
 //!   hosts that cannot be someone else's public domain are allowed: any IP
@@ -63,17 +67,20 @@ impl Guard {
         }
     }
 
-    /// `Err` (the reason, for the log) if the request must be refused.
+    /// `Err((status, reason))` if the request must be refused: 403 for a
+    /// cross-site request, 421 (Misdirected Request) for an unknown host
+    /// name, so a client behind a proxy that answers 403 itself (the
+    /// companion app behind Cloudflare Access) can tell the two apart.
     /// `host` and `sec_fetch_site` are the raw header values, "" if absent.
-    pub fn check(&self, host: &str, sec_fetch_site: &str) -> Result<(), String> {
+    pub fn check(&self, host: &str, sec_fetch_site: &str) -> Result<(), (u16, String)> {
         if self.cross_site {
             let site = sec_fetch_site.trim().to_ascii_lowercase();
             if site == "cross-site" || site == "same-site" {
-                return Err(format!("Sec-Fetch-Site: {site}"));
+                return Err((403, format!("Sec-Fetch-Site: {site}")));
             }
         }
         if self.host && !host.trim().is_empty() && !self.host_allowed(host) {
-            return Err(format!("Host: {}", printable(host)));
+            return Err((421, format!("Host: {}", printable(host))));
         }
         Ok(())
     }
@@ -273,7 +280,11 @@ mod tests {
     #[test]
     fn the_logged_reason_is_printable() {
         let e = Guard::default().check("evil.example.com", "").unwrap_err();
-        assert_eq!(e, "Host: evil.example.com");
+        assert_eq!(e, (421, "Host: evil.example.com".to_string()));
+        let e = Guard::default()
+            .check("10.0.0.5", "cross-site")
+            .unwrap_err();
+        assert_eq!(e, (403, "Sec-Fetch-Site: cross-site".to_string()));
         assert_eq!(printable("a\u{7}b"), "a?b");
     }
 }
