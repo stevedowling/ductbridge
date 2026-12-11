@@ -204,14 +204,25 @@ PyPI client. Behaviour worth knowing:
   `setAircon`, or `/setMySystem`) and kept in the state file; else config
   (`system_name`, `aircon_name`, `zone_names`). ≤ 32 chars, control chars
   stripped. Zone `type` is 1 when the zone has a sensor (03 byte 2 > 0).
-- Official phone app: discovery needs `system.mid` (= `system_id`), `name`
+- Official phone app: discovery needs `system.mid` (see below), `name`
   and `myAppRev`; `myAppRev` (config `my_app_rev`, default "15.1548") and
   `aaServiceRev` (`aa_service_rev`, default "14.118") match a current
   original tablet; lower ones make the app offer an upgrade (the app parses
   the major and wants ≥ 13). Its zone objects carry `number` (must match the
   key) and `tempSensorClash` (ignored). Every aircon needs `info.uid` (the
-  app crashes without it): the unit id as 5 lowercase hex digits, as in the
-  records; unit unknown → 503, never null or empty.
+  app crashes without it); unit unknown → 503, never null or empty.
+  `system.mid` = `info.uid` = `api::unit_id`, as the original tablet
+  (issue 62): register boxes the unit id as 5 lowercase hex digits, as in
+  the records; legacy boxes the `<mac>` as received, whitespace trimmed
+  (`BusState::legacy_mac`, only when it is 5–32 hex digits ending in the
+  unit id, else the 5-digit form). `system_id` sets only `rid`. Nothing
+  persisted is keyed on either. On a reconnect the bridge hands the new
+  session the old unit and `<mac>` (`Session::set_legacy_hint`), used if
+  the reply that switches it to legacy has no usable `<mac>`; a known
+  `<mac>` is never cleared. Without either, the session starts on the
+  placeholder unit `07:00001` and the first reply with a usable `<mac>`
+  replaces it (`Event::LegacyUnit`; the bridge forgets everything under
+  the placeholder, `BusState::forget_unit`).
 - Wire↔JSON: mode 1 cool, 2 heat, 3 vent, 4 auto, 5 dry; fan off/low/medium/
   high/auto/autoAA (0–5); fresh air none/off/on (0–2).
 - `setAircon` accepts `{"aircons":{"ac1":…}}` and the Python client's
@@ -543,7 +554,8 @@ client writes carried over). The session then goes Steady and:
 - Polls `getSystemData`, then `getZoneData?zone=1..numberOfZones`, one per
   Ping slot, round and round (zones only once the zone count is known).
 - Translates replies into the register records the rest of the code reads,
-  under unit `07:<last 5 hex of <mac>>`: 05 (airconOnOff, mode, fanSpeed,
+  under unit `07:<last 5 hex of <mac>>` (the full `<mac>` is reported to
+  clients only, as `mid`/`uid`): 05 (airconOnOff, mode, fanSpeed,
   centralDesiredTemp, unitControlTempsSetting = MyZone, FAstatus,
   systemID), 01 (numberOfZones, numberofConstantZones, zsConstantZone1-3,
   filterCleanWarning), 06 (CBrev), 08 (airConErrorCode), 03 (setting,
@@ -623,6 +635,9 @@ Each logs a line containing "unverified" when it acts.
   implemented?), and whether it reads `lastTriggeredTimestamp` as Unix
   seconds; an event fires once when a room crosses its threshold.
 
+- `mid`/`uid` (issue 62): the official app still finds the system after
+  the upgrade (it may list it as new once), and on a legacy box accepts
+  the 12-digit `<mac>` as `info.uid`.
 - Timers: whether the original tablet also kept both running.
 - `/setMySystem` is what the app uses to rename the system (renaming
   worked from the app; the request was not checked in the log).

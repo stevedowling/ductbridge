@@ -117,6 +117,9 @@ pub struct BusState {
     pub offered: crate::features::Offered,
     /// The control box only speaks the legacy XML channel (this session).
     pub legacy: bool,
+    /// A legacy box's `<mac>` as received, reported as `system.mid` and
+    /// `info.uid` (as the original tablet did); `None` on register boxes.
+    pub legacy_mac: Option<String>,
     /// The box refused the unit's automatic fan (fan speed 4).
     pub auto_fan_unsupported: bool,
     /// Local time, set by the daemon every second; `None` while the clock
@@ -241,12 +244,28 @@ impl BusState {
             app_version: 0,
             offered: crate::features::Offered::default(),
             legacy: false,
+            legacy_mac: None,
             auto_fan_unsupported: false,
             local: None,
             pairing: crate::pairing::Pairing::default(),
             diagnostics: crate::diagnostics::Diagnostics::default(),
             stale_reports: HashMap::new(),
             stats: Stats::default(),
+        }
+    }
+
+    /// Drop everything learnt under `unit` (a legacy session's placeholder
+    /// unit, replaced once the box's `<mac>` arrived).
+    fn forget_unit(&mut self, unit: Unit) {
+        let other = |k: &RegKey| (k.0, k.1) != unit;
+        self.registers.retain(|k, _| other(k));
+        self.pending.retain(|k, _| other(k));
+        self.stale_reports.retain(|k, _| other(k));
+        self.last_seen.remove(&unit);
+        self.first_seen.remove(&unit);
+        if self.unit == Some(unit) {
+            self.unit = None;
+            self.unit_confirmed = false;
         }
     }
 
@@ -692,6 +711,16 @@ impl Bridge {
         }
         self.carried_writes.extend(pending);
         self.session = Session::new();
+        // A legacy box's reply may lack <mac>: keep the unit it had.
+        let hint = {
+            let st = self.state();
+            st.unit
+                .filter(|_| st.legacy)
+                .map(|u| (u, st.legacy_mac.clone()))
+        };
+        if let Some((u, mac)) = hint {
+            self.session.set_legacy_hint(u, mac);
+        }
         self.last_tx = None;
         self.started = now;
         self.silent_warned = false;
@@ -890,9 +919,27 @@ impl Bridge {
                     log_info!("control box sent unexpected XML ({} bytes)", x.len());
                     log_debug!("legacy XML: {x}");
                 }
-                Event::LegacyTransport(why) => {
+                Event::LegacyTransport { why, mac } => {
                     log_warn!("using the legacy XML transport: {why}");
                     st.legacy = true;
+                    // Keep the known <mac> if this session's switching reply
+                    // had none; api::unit_id checks it against the unit.
+                    if mac.is_some() {
+                        st.legacy_mac = mac;
+                    }
+                }
+                Event::LegacyUnit { from, to, mac } => {
+                    log_info!(
+                        "control box sent its <mac>: unit {:02x}:{:05x} now {:02x}:{:05x}",
+                        from.0,
+                        from.1,
+                        to.0,
+                        to.1
+                    );
+                    st.forget_unit(from);
+                    if mac.is_some() {
+                        st.legacy_mac = mac;
+                    }
                 }
                 Event::AutoFanUnsupported => {
                     if !st.auto_fan_unsupported {
@@ -1077,6 +1124,74 @@ mod tests {
         assert!(st.pending.contains_key(&key));
     }
 
+    /// After a reconnect, a legacy reply without `<mac>` keeps the unit and
+    /// the id reported to clients (they would otherwise change).
+    #[test]
+    fn legacy_reconnect_without_mac_keeps_unit_and_id() {
+        use crate::api::{self, ApiInfo};
+        use crate::legacy::tests::{zone, SYSTEM};
+        let t = Instant::now();
+        let (mut b, h) = Bridge::new(TxMode::Active, t);
+        let discover = |b: &mut Bridge, sys: &str, t: Instant| {
+            assert_eq!(slot(b.on_bytes(&encode("Ping"), t)), "getSystemData");
+            b.on_bytes(&encode(sys), t);
+            for n in 1..=8u8 {
+                slot(b.on_bytes(&encode("Ping"), t));
+                b.on_bytes(&encode(&zone(n, 1, "23.0", "25.5", 40)), t);
+            }
+        };
+        discover(&mut b, SYSTEM, t);
+        assert_eq!(h.snapshot().legacy_mac.as_deref(), Some("0000000abcde"));
+
+        b.reset(t);
+        let t2 = t + Duration::from_secs(60);
+        let no_mac = SYSTEM.replace("<mac>0000000abcde</mac>", "");
+        assert_ne!(no_mac, SYSTEM);
+        discover(&mut b, &no_mac, t2);
+        // Still reported 70 s after the first records: online, same unit.
+        let t3 = t2 + Duration::from_secs(70);
+        let st = h.snapshot();
+        assert_eq!(st.unit, Some((0x07, 0xabcde)));
+        assert_eq!(st.legacy_mac.as_deref(), Some("0000000abcde"));
+        let d = api::system_data(&st, &ApiInfo::default(), t3).unwrap();
+        assert_eq!(d["aircons"]["ac1"]["info"]["uid"], "0000000abcde");
+        assert_eq!(d["system"]["mid"], "0000000abcde");
+    }
+
+    /// Cold start on a reply without `<mac>`: once a reply carries one, the
+    /// unit and `mid`/`uid` follow it and the placeholder unit is forgotten.
+    #[test]
+    fn legacy_cold_start_without_mac_learns_it_later() {
+        use crate::api::{self, ApiInfo};
+        use crate::legacy::tests::{zone, SYSTEM};
+        let t = Instant::now();
+        let (mut b, h) = Bridge::new(TxMode::Active, t);
+        let no_mac = SYSTEM.replace("<mac>0000000abcde</mac>", "");
+        assert_eq!(slot(b.on_bytes(&encode("Ping"), t)), "getSystemData");
+        b.on_bytes(&encode(&no_mac), t);
+        assert_eq!(h.snapshot().unit, Some((0x07, 1)));
+        // Zone replies carry <mac>; then the system again.
+        for n in 1..=8u8 {
+            slot(b.on_bytes(&encode("Ping"), t));
+            b.on_bytes(&encode(&zone(n, 1, "23.0", "25.5", 40)), t);
+        }
+        assert_eq!(slot(b.on_bytes(&encode("Ping"), t)), "getSystemData");
+        b.on_bytes(&encode(&no_mac), t);
+        for n in 1..=8u8 {
+            slot(b.on_bytes(&encode("Ping"), t));
+            b.on_bytes(&encode(&zone(n, 1, "23.0", "25.5", 40)), t);
+        }
+        let st = h.snapshot();
+        assert_eq!(st.unit, Some((0x07, 0xabcde)));
+        assert_eq!(st.legacy_mac.as_deref(), Some("0000000abcde"));
+        assert!(st.registers.keys().all(|k| k.1 == 0xabcde));
+        assert!(!st.last_seen.contains_key(&(0x07, 1)));
+        let d = api::system_data(&st, &ApiInfo::default(), t).unwrap();
+        assert_eq!(d["aircons"]["ac1"]["info"]["uid"], "0000000abcde");
+        assert_eq!(d["system"]["mid"], "0000000abcde");
+        assert_eq!(d["aircons"]["ac1"]["zones"].as_object().unwrap().len(), 8);
+    }
+
     #[test]
     fn legacy_box_end_to_end() {
         use crate::api::{self, ApiInfo};
@@ -1101,7 +1216,9 @@ mod tests {
         assert!(st.legacy);
         let d = api::system_data(&st, &ApiInfo::default(), t).unwrap();
         let ac = &d["aircons"]["ac1"];
-        assert_eq!(ac["info"]["uid"], "abcde");
+        assert_eq!(st.legacy_mac.as_deref(), Some("0000000abcde"));
+        assert_eq!(ac["info"]["uid"], "0000000abcde");
+        assert_eq!(d["system"]["mid"], "0000000abcde");
         assert_eq!(ac["info"]["unitType"], 25);
         assert_eq!(ac["info"]["state"], "off");
         assert_eq!(ac["info"]["mode"], "cool");

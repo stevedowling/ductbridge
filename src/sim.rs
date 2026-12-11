@@ -623,6 +623,7 @@ mod tests {
         assert_eq!(st.unit, Some(SIM_UNIT));
         let d = api::system_data(&st, &ApiInfo::default(), t).unwrap();
         assert_eq!(d["aircons"]["ac1"]["info"]["uid"], "abcde");
+        assert_eq!(d["system"]["mid"], "abcde");
         let zones = d["aircons"]["ac1"]["zones"].as_object().unwrap();
         assert_eq!(zones.len(), 4);
         assert_eq!(d["aircons"]["ac1"]["zones"]["z01"]["type"], 1);
@@ -660,7 +661,9 @@ mod tests {
         let d = api::system_data(&st, &ApiInfo::default(), t).unwrap();
         let ac = &d["aircons"]["ac1"];
         assert_eq!(ac["zones"].as_object().unwrap().len(), 4);
-        assert_eq!(ac["info"]["uid"], "abcde");
+        // The box's <mac> as received, as the original tablet reported it.
+        assert_eq!(ac["info"]["uid"], LEGACY_MAC);
+        assert_eq!(d["system"]["mid"], LEGACY_MAC);
         assert_eq!(ac["info"]["unitType"], 25);
         assert_eq!(ac["info"]["activationCodeStatus"], "noCode");
         assert_eq!(ac["info"]["freshAirStatus"], "off");
