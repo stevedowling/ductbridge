@@ -19,6 +19,7 @@ pub mod dampers;
 pub mod diagnostics;
 pub mod features;
 pub mod frame;
+pub mod guard;
 pub mod http;
 pub mod legacy;
 pub mod log;

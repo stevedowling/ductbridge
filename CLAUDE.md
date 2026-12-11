@@ -56,6 +56,7 @@ src/scenes.rs     scenes (myScenes): add/edit/delete via /setScene, kept in the 
 src/monitors.rs   events (myMonitors): /setMonitor, zone-temperature trigger → aircon settings
 src/settings.rs   ductbridge's own settings (MySleep$aver, MyFan, diagnostics) (pure)
 src/web.rs        web app at /ductbridge/ (embedded src/web/index.html) and its login
+src/guard.rs      refuses cross-site browser requests and rebinding Host names (pure)
 src/legacy.rs     legacy XML transport: XML replies → register records, register
                   writes → setSystemData/setZoneData commands, poll/command channel
 src/config.rs     defaults < config file < CLI (pure; file reader injected)
@@ -268,6 +269,22 @@ PyPI client. Behaviour worth knowing:
   client-sent setpoints; an unchanged setpoint is resent as the box reported
   it. Zone keys must be the canonical `z01`–`z10` (aliases like `z1`
   would write a zone twice).
+- Request guard (`src/guard.rs`, issue 44; every path, before routing):
+  `Sec-Fetch-Site` `cross-site`/`same-site` → 403 (config
+  `block_cross_site`, default on; absent, `same-origin` and `none` pass;
+  browsers send it only to HTTPS/localhost, so plain-HTTP LAN requests,
+  e.g. an `<img>` GET, are not covered: no header tells them apart from an
+  app's); an unknown host → 421 (not 403: the companion app reads 403
+  behind Cloudflare as a refused token);
+  `Host` (config `host_check`, default on) must be absent, an IP literal
+  (any subnet, IPv6 in brackets), `localhost`, a dotless name, end in
+  `.local`/`.lan`/`.home`/`.home.arpa`/`.internal`/`.localdomain`/
+  `.localhost`, or be in `allowed_hosts` (exact, case-insensitive, no
+  port; e.g. the Cloudflare tunnel's host name, which `cloudflared`
+  passes on). Refusals: JSON `error`, logged at warn once a minute with a
+  count (`http::Shield`). Apps, HA and curl send no `Sec-Fetch-*`. The
+  debug log shows `Origin`/`Sec-Fetch-Site` when sent, to find out whether
+  the official app sends `Origin` before refusing cross-origin `Origin`s.
 - HTTP: one 5 s deadline for the whole request head; 16 KiB cap checked on
   complete heads too. The debug log masks `fcmToken`, `uid` and
   `deviceName` query values (the app sends them with `getSystemData`).
@@ -635,6 +652,8 @@ Each logs a line containing "unverified" when it acts.
   implemented?), and whether it reads `lastTriggeredTimestamp` as Unix
   seconds; an event fires once when a room crosses its threshold.
 
+- Request guard (issue 44): at `log_level = debug`, the official app's
+  requests show no `[Origin: …]` (else an `Origin` check would break it).
 - `mid`/`uid` (issue 62): the official app still finds the system after
   the upgrade (it may list it as new once), and on a legacy box accepts
   the 12-digit `<mac>` as `info.uid`.

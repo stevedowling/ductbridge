@@ -20,6 +20,9 @@
 //! auto_fan = "auto"         # unit has its own auto fan: auto (by unit type), true, false
 //! web_auth = "on"           # web app login; "off" = no password (not recommended)
 //! web_auth_file = "/var/lib/ductbridge/web_auth.json"
+//! block_cross_site = "on"   # refuse requests web pages make from other sites
+//! host_check = "on"         # refuse unexpected Host names (DNS rebinding)
+//! allowed_hosts = "aircon.example.com"  # extra host names, comma-separated
 //! ```
 
 use std::io;
@@ -79,6 +82,9 @@ pub struct Config {
     pub web_auth: bool,
     /// Where the web app's login (a password hash) is kept.
     pub web_auth_file: String,
+    /// Refusal of cross-site browser requests and unexpected `Host`
+    /// headers (`block_cross_site`, `host_check`, `allowed_hosts`).
+    pub guard: crate::guard::Guard,
 }
 
 impl Default for Config {
@@ -96,6 +102,7 @@ impl Default for Config {
             features: Offered::default(),
             web_auth: true,
             web_auth_file: "/var/lib/ductbridge/web_auth.json".into(),
+            guard: crate::guard::Guard::default(),
         }
     }
 }
@@ -115,6 +122,14 @@ fn parse_mode(s: &str) -> Result<TxMode, String> {
         "listen-only" | "listen_only" => Ok(TxMode::ListenOnly),
         "active" => Ok(TxMode::Active),
         _ => Err(format!("unknown mode {s:?} (listen-only or active)")),
+    }
+}
+
+fn on_off(key: &str, v: &str) -> Result<bool, String> {
+    match v {
+        "on" | "true" => Ok(true),
+        "off" | "false" => Ok(false),
+        _ => Err(format!("{key} {v:?} (on or off)")),
     }
 }
 
@@ -173,6 +188,15 @@ fn set(cfg: &mut Config, key: &str, v: &str) -> Result<(), String> {
             }
         }
         "web_auth_file" => cfg.web_auth_file = v.to_string(),
+        "block_cross_site" => cfg.guard.cross_site = on_off(key, v)?,
+        "host_check" => cfg.guard.host = on_off(key, v)?,
+        "allowed_hosts" => {
+            cfg.guard.allowed_hosts = v
+                .split(',')
+                .filter(|s| !s.trim().is_empty())
+                .map(crate::guard::parse_allowed_host)
+                .collect::<Result<_, _>>()?;
+        }
         "simulate" => {
             (cfg.simulate, cfg.simulate_legacy) = match v {
                 "true" => (true, false),
@@ -311,6 +335,33 @@ mod tests {
         match from_args(args(a), read)? {
             Action::Run(c) => Ok(*c),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn request_checks_are_configurable() {
+        let c = run("", no_file).unwrap();
+        assert!(c.guard.cross_site && c.guard.host);
+        assert!(c.guard.allowed_hosts.is_empty());
+        let f = |_: &Path| {
+            Ok("block_cross_site = off\nhost_check = off\n\
+                allowed_hosts = \"Aircon.Example.com, pi.example.net\"\n"
+                .to_string())
+        };
+        let c = run("", f).unwrap();
+        assert!(!c.guard.cross_site && !c.guard.host);
+        assert_eq!(
+            c.guard.allowed_hosts,
+            ["aircon.example.com", "pi.example.net"]
+        );
+        for bad in [
+            "host_check = maybe",
+            "block_cross_site = 1",
+            "allowed_hosts = \"https://aircon.example.com\"",
+            "allowed_hosts = \"aircon.example.com:443\"",
+        ] {
+            let text = bad.to_string();
+            assert!(run("", move |_: &Path| Ok(text.clone())).is_err(), "{bad}");
         }
     }
 
