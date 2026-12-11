@@ -204,14 +204,19 @@ PyPI client. Behaviour worth knowing:
   `setAircon`, or `/setMySystem`) and kept in the state file; else config
   (`system_name`, `aircon_name`, `zone_names`). ≤ 32 chars, control chars
   stripped. Zone `type` is 1 when the zone has a sensor (03 byte 2 > 0).
-- Official phone app: discovery needs `system.mid` (= `system_id`), `name`
+- Official phone app: discovery needs `system.mid` (see below), `name`
   and `myAppRev`; `myAppRev` (config `my_app_rev`, default "15.1548") and
   `aaServiceRev` (`aa_service_rev`, default "14.118") match a current
   original tablet; lower ones make the app offer an upgrade (the app parses
   the major and wants ≥ 13). Its zone objects carry `number` (must match the
   key) and `tempSensorClash` (ignored). Every aircon needs `info.uid` (the
-  app crashes without it): the unit id as 5 lowercase hex digits, as in the
-  records; unit unknown → 503, never null or empty.
+  app crashes without it); unit unknown → 503, never null or empty.
+  `system.mid` = `info.uid` = `api::unit_id`, as the original tablet
+  (issue 62): register boxes the unit id as 5 lowercase hex digits, as in
+  the records; legacy boxes the `<mac>` exactly as received
+  (`BusState::legacy_mac`, only when it is 5–32 hex digits ending in the
+  unit id, else the 5-digit form). `system_id` sets only `rid`. Nothing
+  persisted is keyed on either.
 - Wire↔JSON: mode 1 cool, 2 heat, 3 vent, 4 auto, 5 dry; fan off/low/medium/
   high/auto/autoAA (0–5); fresh air none/off/on (0–2).
 - `setAircon` accepts `{"aircons":{"ac1":…}}` and the Python client's
@@ -543,7 +548,8 @@ client writes carried over). The session then goes Steady and:
 - Polls `getSystemData`, then `getZoneData?zone=1..numberOfZones`, one per
   Ping slot, round and round (zones only once the zone count is known).
 - Translates replies into the register records the rest of the code reads,
-  under unit `07:<last 5 hex of <mac>>`: 05 (airconOnOff, mode, fanSpeed,
+  under unit `07:<last 5 hex of <mac>>` (the full `<mac>` is reported to
+  clients only, as `mid`/`uid`): 05 (airconOnOff, mode, fanSpeed,
   centralDesiredTemp, unitControlTempsSetting = MyZone, FAstatus,
   systemID), 01 (numberOfZones, numberofConstantZones, zsConstantZone1-3,
   filterCleanWarning), 06 (CBrev), 08 (airConErrorCode), 03 (setting,

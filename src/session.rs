@@ -52,8 +52,12 @@ pub enum Event {
     /// A legacy XML reply (e.g. `<?xml …?><iZS10.3><request>…`) that was
     /// not otherwise understood, passed through untouched.
     LegacyXml(String),
-    /// The session switched to the legacy XML transport; the reason.
-    LegacyTransport(String),
+    /// The session switched to the legacy XML transport: the reason, and
+    /// the box's `<mac>` as received (reported to clients as its id).
+    LegacyTransport {
+        why: String,
+        mac: Option<String>,
+    },
     /// A legacy command was sent; `verified` = listed in the spec.
     LegacyCommand {
         payload: String,
@@ -246,7 +250,7 @@ impl Session {
     /// The box only speaks the legacy XML channel: switch to it for the rest
     /// of the session. Register writes still queued are carried over.
     fn switch_to_legacy(&mut self, xml: &str, why: &str) {
-        let unit = crate::legacy::unit_for(xml);
+        let (unit, mac) = crate::legacy::unit_for(xml);
         let mut carried: Vec<TaggedWrite> = self.take_pending_writes();
         // The session's own register-channel writes (flushes, acks) are
         // meaningless here.
@@ -254,7 +258,10 @@ impl Session {
         self.pending_ack = None;
         self.can2_busy = false;
         self.legacy = Some(crate::legacy::Channel::new(unit));
-        self.events.push(Event::LegacyTransport(why.to_string()));
+        self.events.push(Event::LegacyTransport {
+            why: why.to_string(),
+            mac,
+        });
         self.on_legacy_reply(xml);
         self.set_phase(Phase::Steady);
         for w in carried {
@@ -534,7 +541,9 @@ mod tests {
         assert!(s.is_legacy());
         assert_eq!(s.phase(), Phase::Steady);
         let ev = s.drain_events();
-        assert!(ev.iter().any(|e| matches!(e, Event::LegacyTransport(_))));
+        assert!(ev.iter().any(
+            |e| matches!(e, Event::LegacyTransport { mac: Some(m), .. } if m == "0000000abcde")
+        ));
         assert!(ev
             .iter()
             .any(|e| matches!(e, Event::Register(r) if r.register == 0x05 && r.uid == 0xabcde)));

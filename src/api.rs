@@ -32,7 +32,8 @@ pub const DEFAULT_SYS_TYPE: &str = "MyAir5";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiInfo {
     pub system_name: String,
-    /// Stable id; Home Assistant uses it as the device's unique id.
+    /// `system.rid`, a stable id; Home Assistant uses it as the device's
+    /// unique id. Not `system.mid`, which is the unit's id ([`unit_id`]).
     pub system_id: String,
     pub aircon_name: String,
     /// `system.sysType`. The official app refuses a system whose type it
@@ -298,6 +299,23 @@ pub fn system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value,
     Ok(d)
 }
 
+/// The unit's id as the original tablet reported it in `system.mid` and
+/// `info.uid`: a legacy box's `<mac>` as received (when its last five digits
+/// are the unit id), else the unit id as 5 lowercase hex digits, the same
+/// characters as in the register records.
+pub fn unit_id(st: &BusState, unit: (u8, u32)) -> String {
+    st.legacy_mac
+        .as_ref()
+        .filter(|m| {
+            st.legacy
+                && m.get(m.len().saturating_sub(5)..)
+                    .and_then(|t| u32::from_str_radix(t, 16).ok())
+                    == Some(unit.1)
+        })
+        .cloned()
+        .unwrap_or_else(|| format!("{:05x}", unit.1))
+}
+
 fn all_system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value, String> {
     let v = view(st, now)?;
     let (s, _) = v.status().expect("checked in view");
@@ -346,15 +364,15 @@ fn all_system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value,
     }
 
     let consts = zi.map_or([0; 3], |i| i.constant_zones);
+    let id = unit_id(st, v.unit);
     Ok(json!({
         "aircons": {
             "ac1": {
                 "info": {
                     "name": info.aircon_name(app),
-                    // The official app crashes without it. Same characters
-                    // as the unit id in the register records; view() only
+                    // The official app crashes without it. view() only
                     // succeeds once the unit is known, so never empty.
-                    "uid": format!("{:05x}", v.unit.1),
+                    "uid": id,
                     "state": if s.on { "on" } else { "off" },
                     // MyAuto is a tablet-side mode; the box sees cool/heat.
                     "mode": if st.offered.my_auto && app.my_auto_enabled && app.my_auto_selected {
@@ -406,8 +424,9 @@ fn all_system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value,
         "system": {
             "name": info.system_name(app),
             "rid": info.system_id,
-            // The official app ignores a reply without mid, name and myAppRev.
-            "mid": info.system_id,
+            // The official app ignores a reply without mid, name and
+            // myAppRev. The original tablet sent the unit's id (issue 62).
+            "mid": id,
             "sysType": info.sys_type,
             "myAppRev": info.my_app_rev,
             "aaServiceRev": info.aa_service_rev,
@@ -1679,7 +1698,9 @@ pub(crate) mod tests {
         for k in ["mid", "name", "myAppRev"] {
             assert!(sys[k].is_string(), "system.{k} missing: {sys}");
         }
-        assert_eq!(sys["mid"], "ductbridge");
+        // mid is the unit id, as on the original tablet; rid the config.
+        assert_eq!(sys["mid"], "abcde");
+        assert_eq!(sys["rid"], "ductbridge");
         let rev = sys["myAppRev"].as_str().unwrap();
         let major: u32 = rev.split('.').next().unwrap().parse().unwrap();
         assert_eq!(major, 15);
@@ -1722,6 +1743,37 @@ pub(crate) mod tests {
                 uid.to_string()
             })
             .collect()
+    }
+
+    #[test]
+    fn mid_and_uid_follow_the_transport() {
+        let info = ApiInfo {
+            system_id: "id1".into(),
+            ..ApiInfo::default()
+        };
+        let ids = |st: &BusState| {
+            let d = sd(st, &info).unwrap();
+            assert_eq!(d["system"]["rid"], "id1");
+            assert_eq!(d["system"]["mid"], d["aircons"]["ac1"]["info"]["uid"]);
+            d["system"]["mid"].as_str().unwrap().to_string()
+        };
+        // Register box: the unit id, 5 lowercase hex digits.
+        let mut st = state();
+        assert_eq!(ids(&st), "abcde");
+        // Legacy box: its <mac> exactly as received.
+        st.legacy = true;
+        st.legacy_mac = Some("0000000ABCDE".into());
+        assert_eq!(ids(&st), "0000000ABCDE");
+        // A <mac> that does not end in the unit id is not used.
+        st.legacy_mac = Some("0000000abcdf".into());
+        assert_eq!(ids(&st), "abcde");
+        // Legacy without a usable <mac>: the unit id.
+        st.legacy_mac = None;
+        assert_eq!(ids(&st), "abcde");
+        // Only on a legacy session.
+        st.legacy = false;
+        st.legacy_mac = Some("0000000abcde".into());
+        assert_eq!(ids(&st), "abcde");
     }
 
     #[test]

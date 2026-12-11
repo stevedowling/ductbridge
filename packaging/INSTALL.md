@@ -164,7 +164,9 @@ Home Assistant builds the unique id of the device and every entity from `system.
 1. `curl http://TABLET_ADDRESS:2025/getSystemData` and copy `system.rid` (or `system.mid` if `rid` is empty) into `system_id` in `/etc/ductbridge.conf`. While you are there, copy `system.name`, the aircon's `info.name` and each zone's `name` into `system_name`, `aircon_name` and `zone_names`, and `system.aaServiceRev` into `aa_service_rev`.
 2. Keep the existing **Advantage Air** integration entry; do not add a new one. Give the Pi the tablet's address by moving the tablet's DHCP reservation to the Pi's Ethernet MAC address. Home Assistant cannot change an existing entry's address: adding the integration again stops with "already configured". If you cannot reuse the address, delete the entry and add it again with the Pi's address. The unique ids stay the same because `system_id` matches, but check your dashboards and automations afterwards.
 
-ductbridge also reports `system_id` as `system.mid`, which the original tablet sets to the unit id. Whether the phone app minds the change is not known yet: check that it still finds the system.
+`system_id` is reported only as `system.rid`; it no longer sets `system.mid`. ductbridge reports `system.mid` and the aircon's `info.uid` as the original tablet did: on an older (XML) control box, the box's MAC address exactly as the box sends it; on a newer (register) box, the unit id as 5 hex digits. Nothing needs configuring for this.
+
+Upgrading from ductbridge 0.14.0 or older changes `system.mid` (it used to be `system_id`) and, on an older (XML) box, `info.uid` (it used to be the last 5 digits of the MAC address). The phone app may list the system as new once after the upgrade: check that it still finds the system. Home Assistant is not affected, because it uses `system.rid`.
 
 For a new setup, add the **Advantage Air** integration with the Pi's address and port 2025. Give the Pi a fixed address (DHCP reservation) first.
 

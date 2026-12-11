@@ -117,6 +117,9 @@ pub struct BusState {
     pub offered: crate::features::Offered,
     /// The control box only speaks the legacy XML channel (this session).
     pub legacy: bool,
+    /// A legacy box's `<mac>` as received, reported as `system.mid` and
+    /// `info.uid` (as the original tablet did); `None` on register boxes.
+    pub legacy_mac: Option<String>,
     /// The box refused the unit's automatic fan (fan speed 4).
     pub auto_fan_unsupported: bool,
     /// Local time, set by the daemon every second; `None` while the clock
@@ -241,6 +244,7 @@ impl BusState {
             app_version: 0,
             offered: crate::features::Offered::default(),
             legacy: false,
+            legacy_mac: None,
             auto_fan_unsupported: false,
             local: None,
             pairing: crate::pairing::Pairing::default(),
@@ -890,9 +894,10 @@ impl Bridge {
                     log_info!("control box sent unexpected XML ({} bytes)", x.len());
                     log_debug!("legacy XML: {x}");
                 }
-                Event::LegacyTransport(why) => {
+                Event::LegacyTransport { why, mac } => {
                     log_warn!("using the legacy XML transport: {why}");
                     st.legacy = true;
+                    st.legacy_mac = mac;
                 }
                 Event::AutoFanUnsupported => {
                     if !st.auto_fan_unsupported {
@@ -1101,7 +1106,9 @@ mod tests {
         assert!(st.legacy);
         let d = api::system_data(&st, &ApiInfo::default(), t).unwrap();
         let ac = &d["aircons"]["ac1"];
-        assert_eq!(ac["info"]["uid"], "abcde");
+        assert_eq!(st.legacy_mac.as_deref(), Some("0000000abcde"));
+        assert_eq!(ac["info"]["uid"], "0000000abcde");
+        assert_eq!(d["system"]["mid"], "0000000abcde");
         assert_eq!(ac["info"]["unitType"], 25);
         assert_eq!(ac["info"]["state"], "off");
         assert_eq!(ac["info"]["mode"], "cool");

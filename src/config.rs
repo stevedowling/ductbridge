@@ -10,7 +10,7 @@
 //! mode = "listen-only"     # or "active"
 //! log_level = "info"       # error, warn, info, debug
 //! system_name = "Home"     # names shown by apps (not stored on the bus)
-//! system_id = "ductbridge" # stable id; Home Assistant's unique id
+//! system_id = "ductbridge" # system.rid; Home Assistant's unique id
 //! aircon_name = "Aircon"
 //! sys_type = "MyAir5"     # system type reported to apps
 //! my_app_rev = "15.1548"  # tablet app revision reported to apps
