@@ -338,7 +338,15 @@ fn main() -> ExitCode {
             ductbridge::web::Web::off()
         };
         let info = cfg.api.clone();
-        std::thread::spawn(move || http::serve(listener, handle, info, web));
+        let guard = cfg.guard.clone();
+        if !guard.cross_site || !guard.host {
+            log_warn!(
+                "HTTP request checks partly off (block_cross_site = {}, host_check = {}): web pages in a browser on the network can control the aircon",
+                guard.cross_site,
+                guard.host
+            );
+        }
+        std::thread::spawn(move || http::serve(listener, handle, info, web, guard));
     }
     if cfg.simulate {
         let mut link = if cfg.simulate_legacy {

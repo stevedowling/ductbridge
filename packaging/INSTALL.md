@@ -188,6 +188,28 @@ Either way, never forward port 2025 from the internet (WAN). The API has no
 password, as on the original tablet: anyone who can reach it can control the
 aircon. For access away from home use a VPN (section 9).
 
+### Browsers and host names
+
+A web page open in a browser on your network could also send the open API
+requests. ductbridge refuses requests that the browser marks as coming from
+another site, and requests for a host name that is not local, which blocks
+DNS rebinding. Both answer 403 and are logged (at most once a minute). The
+phone apps, Home Assistant and curl are not affected when they use the Pi's
+IP address (any subnet, such as 10.0.0.0/8 or 192.168.0.0/16, and IPv6),
+`localhost`, a name without a dot, or a name ending in `.local`, `.lan`,
+`.home`, `.home.arpa`, `.internal` or `.localdomain`.
+
+If a client reaches the Pi by any other name, for example a Cloudflare tunnel's
+host name or a router's own domain such as `pi.fritz.box`, add it to
+`/etc/ductbridge.conf`:
+
+```
+allowed_hosts = "aircon.example.com, pi.fritz.box"
+```
+
+The log line "refused … (Host: …)" shows the name to add. `block_cross_site =
+off` and `host_check = off` switch the checks off (not recommended).
+
 In listen-only mode the API is read-only: `setAircon` answers
 `{"ack": false, "reason": "ductbridge is in listen-only mode"}`.
 
@@ -389,6 +411,11 @@ The companion app in [`app/`](../app/README.md) can also reach ductbridge throug
    ```
 
    `path` is a regular expression; the last rule answers everything else with 404.
+
+   `cloudflared` passes your host name on to ductbridge, which refuses names
+   it does not know. Add it to `/etc/ductbridge.conf` and restart the service:
+   `allowed_hosts = "aircon.example.com"` (see "Browsers and host names" in
+   section 7). Without it the app's remote access gets 403.
 3. Create a service token (**Zero Trust** > **Access controls** > **Service credentials** > **Service Tokens**). Copy the Client ID and Client Secret: the secret is shown only once. Note its expiry.
 4. Create a self-hosted application (**Access controls** > **Applications**) for `aircon.example.com` with a policy whose action is **Service Auth** and whose rule includes that service token. With the action set to Allow instead, Access asks for a login and the app gets a redirect, which it reports as a refused token.
 5. Recommended: turn on **Strict service token authentication** (**Access controls** > **Access settings**; on by default for organizations created since October 2026). It applies to the whole organization: a bad token then gets 401/403 instead of a redirect to a login page, and only Service Auth policies let a token through.
@@ -403,5 +430,8 @@ With both a home address and remote access set up, the app tries home first (3 s
   `dialout` group (the unit file adds it).
 - `debug` log level prints every frame received and sent, and every HTTP
   request.
+- `http: refused … (Host: …)` or a client getting 403: it uses a host name
+  ductbridge does not know. Add the name to `allowed_hosts` (section 7,
+  "Browsers and host names").
 - `cannot listen on 0.0.0.0:2025`: another process has the port, or the
   address is wrong. The daemon exits and systemd restarts it.

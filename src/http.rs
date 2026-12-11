@@ -11,13 +11,14 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
 use crate::api::{self, ApiInfo};
 use crate::bridge::Handle;
+use crate::guard::Guard;
 use crate::{log_debug, log_info, log_warn};
 
 /// Largest request head accepted.
@@ -41,6 +42,10 @@ pub struct Request {
     pub cookie: String,
     /// `Content-Type` header ("" if none).
     pub content_type: String,
+    /// `Host` header ("" if none).
+    pub host: String,
+    /// `Sec-Fetch-Site` header ("" if none; browsers only).
+    pub sec_fetch_site: String,
     /// Body (`Content-Length` bytes; never logged).
     pub body: String,
 }
@@ -117,6 +122,8 @@ pub fn parse_request(buf: &[u8]) -> Result<Option<Request>, (u16, String)> {
         query: query.to_string(),
         cookie: header("Cookie").unwrap_or_default(),
         content_type: header("Content-Type").unwrap_or_default(),
+        host: header("Host").unwrap_or_default(),
+        sec_fetch_site: header("Sec-Fetch-Site").unwrap_or_default(),
         body: String::from_utf8_lossy(&buf[start..start + len]).into_owned(),
     }))
 }
@@ -299,6 +306,7 @@ pub fn reply_bytes(r: &Reply) -> Vec<u8> {
         302 => "Found",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
@@ -323,11 +331,60 @@ pub fn reply_bytes(r: &Reply) -> Vec<u8> {
     out
 }
 
+/// Refusals by [`Guard`] are logged at warn at most this often; the others
+/// in between are counted.
+const REFUSAL_LOG_EVERY: Duration = Duration::from_secs(60);
+
+/// The request guard (issue 44) and its rate-limited refusal log.
+pub struct Shield {
+    guard: Guard,
+    log: Mutex<(Option<Instant>, u64)>,
+}
+
+impl Shield {
+    pub fn new(guard: Guard) -> Self {
+        Shield {
+            guard,
+            log: Mutex::new((None, 0)),
+        }
+    }
+
+    /// `Some(reply)` if the request is refused.
+    fn refuse(&self, req: &Request, now: Instant) -> Option<Reply> {
+        let why = self.guard.check(&req.host, &req.sec_fetch_site).err()?;
+        let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
+        let (last, skipped) = &mut *log;
+        if last.is_none_or(|t| now.saturating_duration_since(t) >= REFUSAL_LOG_EVERY) {
+            let more = if *skipped > 0 {
+                format!(" ({skipped} more refused since the last message)")
+            } else {
+                String::new()
+            };
+            log_warn!(
+                "http: refused {} {} from a browser on another site or under another host name ({why}){more}; \
+                 a host name of your own goes in allowed_hosts",
+                req.method,
+                req.path
+            );
+            *last = Some(now);
+            *skipped = 0;
+        } else {
+            *skipped += 1;
+        }
+        Some(Reply::json(
+            403,
+            json!({"error": format!("refused: {why} (see allowed_hosts in the ductbridge config)")})
+                .to_string(),
+        ))
+    }
+}
+
 fn handle_conn(
     mut s: TcpStream,
     handle: &Handle,
     info: &ApiInfo,
     web: &crate::web::Web,
+    shield: &Shield,
     ready_wait: Duration,
 ) {
     // One deadline for the whole request head, so a client trickling bytes
@@ -341,6 +398,9 @@ fn handle_conn(
             Ok(Some(req)) => {
                 log_debug!("http {} {}?{}", req.method, req.path, redact(&req.query));
                 let api = |r: &Request| route(r, handle, info, ready_wait);
+                if let Some(refused) = shield.refuse(&req, Instant::now()) {
+                    break refused;
+                }
                 let reply = if crate::web::is_web(&req.path) {
                     web.route(&req, Instant::now(), api)
                 } else {
@@ -370,8 +430,14 @@ fn handle_conn(
 }
 
 /// Accept connections forever, one thread per connection.
-pub fn serve(listener: TcpListener, handle: Handle, info: ApiInfo, web: crate::web::Web) {
-    serve_with(listener, handle, info, web, READY_WAIT)
+pub fn serve(
+    listener: TcpListener,
+    handle: Handle,
+    info: ApiInfo,
+    web: crate::web::Web,
+    guard: Guard,
+) {
+    serve_with(listener, handle, info, web, guard, READY_WAIT)
 }
 
 /// [`serve`] with a custom readiness wait (tests).
@@ -380,10 +446,12 @@ pub fn serve_with(
     handle: Handle,
     info: ApiInfo,
     web: crate::web::Web,
+    guard: Guard,
     ready_wait: Duration,
 ) {
     let info = Arc::new(info);
     let web = Arc::new(web);
+    let shield = Arc::new(Shield::new(guard));
     let active = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
         let mut s = match conn {
@@ -400,10 +468,15 @@ pub fn serve_with(
             let _ = s.write_all(&response(503, r#"{"error":"busy"}"#));
             continue;
         }
-        let (handle, info, web, active) =
-            (handle.clone(), info.clone(), web.clone(), active.clone());
+        let (handle, info, web, shield, active) = (
+            handle.clone(),
+            info.clone(),
+            web.clone(),
+            shield.clone(),
+            active.clone(),
+        );
         std::thread::spawn(move || {
-            handle_conn(s, &handle, &info, &web, ready_wait);
+            handle_conn(s, &handle, &info, &web, &shield, ready_wait);
             active.fetch_sub(1, Ordering::SeqCst);
         });
     }
@@ -446,8 +519,16 @@ mod tests {
     }
 
     fn get(addr: std::net::SocketAddr, target: &str) -> (u16, serde_json::Value) {
+        get_with(addr, target, "Host: t\r\n")
+    }
+
+    fn get_with(
+        addr: std::net::SocketAddr,
+        target: &str,
+        headers: &str,
+    ) -> (u16, serde_json::Value) {
         let mut s = TcpStream::connect(addr).unwrap();
-        write!(s, "GET {target} HTTP/1.1\r\nHost: t\r\n\r\n").unwrap();
+        write!(s, "GET {target} HTTP/1.1\r\n{headers}\r\n").unwrap();
         let mut out = String::new();
         s.read_to_string(&mut out).unwrap();
         let (head, body) = out.split_once("\r\n\r\n").unwrap();
@@ -483,6 +564,7 @@ mod tests {
                     h,
                     info,
                     crate::web::Web::off(),
+                    Guard::default(),
                     Duration::from_millis(200),
                 )
             }
@@ -525,6 +607,28 @@ mod tests {
         assert_eq!((status, &d["ack"]), (200, &json!(true)));
         let (_, d) = get(addr, r#"/setAircon?json={"ac1":{"info":{"setTemp":40}}}"#);
         assert_eq!(d["ack"], false);
+
+        // Issue 44: a web page's cross-site request or a rebinding host
+        // name is refused before it reaches the API; nothing is written.
+        let on = r#"/setAircon?json={"ac1":{"info":{"state":"on"}}}"#;
+        let pending = h.snapshot().pending.len();
+        for headers in [
+            "Host: 10.1.2.3:2025\r\nSec-Fetch-Site: cross-site\r\n",
+            "Host: rebind.example.com:2025\r\n",
+        ] {
+            let (status, d) = get_with(addr, on, headers);
+            assert_eq!(status, 403, "{headers}");
+            assert!(d["error"].as_str().unwrap().starts_with("refused"));
+        }
+        assert_eq!(h.snapshot().pending.len(), pending);
+        // The Pi's address, same-origin (the web app) and no Host at all work.
+        for headers in ["Host: 10.1.2.3:2025\r\nSec-Fetch-Site: same-origin\r\n", ""] {
+            assert_eq!(
+                get_with(addr, "/getSystemData", headers).0,
+                200,
+                "{headers}"
+            );
+        }
         assert!(d["reason"].as_str().unwrap().contains("outside"));
 
         // A second partial update before the box confirms the first keeps
@@ -701,6 +805,7 @@ mod tests {
                     &h,
                     &ApiInfo::default(),
                     &crate::web::Web::off(),
+                    &Shield::new(Guard::default()),
                     Duration::ZERO,
                 );
                 start.elapsed()

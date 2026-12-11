@@ -56,6 +56,7 @@ src/scenes.rs     scenes (myScenes): add/edit/delete via /setScene, kept in the 
 src/monitors.rs   events (myMonitors): /setMonitor, zone-temperature trigger → aircon settings
 src/settings.rs   ductbridge's own settings (MySleep$aver, MyFan, diagnostics) (pure)
 src/web.rs        web app at /ductbridge/ (embedded src/web/index.html) and its login
+src/guard.rs      refuses cross-site browser requests and rebinding Host names (pure)
 src/legacy.rs     legacy XML transport: XML replies → register records, register
                   writes → setSystemData/setZoneData commands, poll/command channel
 src/config.rs     defaults < config file < CLI (pure; file reader injected)
@@ -268,6 +269,16 @@ PyPI client. Behaviour worth knowing:
   client-sent setpoints; an unchanged setpoint is resent as the box reported
   it. Zone keys must be the canonical `z01`–`z10` (aliases like `z1`
   would write a zone twice).
+- Request guard (`src/guard.rs`, issue 44; every path, before routing):
+  `Sec-Fetch-Site` `cross-site`/`same-site` → 403 (config
+  `block_cross_site`, default on; absent, `same-origin` and `none` pass);
+  `Host` (config `host_check`, default on) must be absent, an IP literal
+  (any subnet, IPv6 in brackets), `localhost`, a dotless name, end in
+  `.local`/`.lan`/`.home`/`.home.arpa`/`.internal`/`.localdomain`/
+  `.localhost`, or be in `allowed_hosts` (exact, case-insensitive, no
+  port; e.g. the Cloudflare tunnel's host name, which `cloudflared`
+  passes on). Refusals: 403 JSON `error`, logged at warn once a minute
+  with a count (`http::Shield`). Apps, HA and curl send no `Sec-Fetch-*`.
 - HTTP: one 5 s deadline for the whole request head; 16 KiB cap checked on
   complete heads too. The debug log masks `fcmToken`, `uid` and
   `deviceName` query values (the app sends them with `getSystemData`).
