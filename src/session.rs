@@ -120,7 +120,13 @@ pub struct Session {
     events: Vec<Event>,
     /// Set once the box turned out to speak only the legacy XML channel.
     legacy: Option<crate::legacy::Channel>,
+    /// A previous session's legacy unit and `<mac>`, used if the reply that
+    /// switches this one to legacy has no usable `<mac>` (after a reconnect).
+    legacy_hint: Option<LegacyId>,
 }
+
+/// A legacy box's unit and its `<mac>` as reported to clients.
+pub type LegacyId = ((u8, u32), Option<String>);
 
 impl Default for Session {
     fn default() -> Self {
@@ -145,7 +151,15 @@ impl Session {
             mirror: HashMap::new(),
             events: Vec::new(),
             legacy: None,
+            legacy_hint: None,
         }
+    }
+
+    /// The unit and `<mac>` a previous session used on this legacy box, for
+    /// a switching reply without a usable `<mac>`. Without one (and no hint)
+    /// the unit is `07:00001`.
+    pub fn set_legacy_hint(&mut self, unit: (u8, u32), mac: Option<String>) {
+        self.legacy_hint = Some((unit, mac));
     }
 
     pub fn phase(&self) -> Phase {
@@ -250,7 +264,9 @@ impl Session {
     /// The box only speaks the legacy XML channel: switch to it for the rest
     /// of the session. Register writes still queued are carried over.
     fn switch_to_legacy(&mut self, xml: &str, why: &str) {
-        let (unit, mac) = crate::legacy::unit_for(xml);
+        let (unit, mac) = crate::legacy::unit_for(xml)
+            .or_else(|| self.legacy_hint.clone())
+            .unwrap_or(((UNIT_AIRCON, 1), None));
         let mut carried: Vec<TaggedWrite> = self.take_pending_writes();
         // The session's own register-channel writes (flushes, acks) are
         // meaningless here.
@@ -530,6 +546,37 @@ mod tests {
         assert_eq!(s.mirror().len(), 3);
         // Steady state: empty poll.
         assert_eq!(ping(&mut s).as_deref(), Some("setCAN "));
+    }
+
+    #[test]
+    fn a_reply_without_mac_uses_the_legacy_hint() {
+        let unknown =
+            "<?xml version=\"1.0\" ?><iZS10.3><request>Unknown</request><ack>0</ack></iZS10.3>";
+        let switch = |s: &mut Session| {
+            s.on_frame(&frame("CAN2 in use"));
+            ping(s);
+            s.on_frame(&frame(unknown));
+            assert!(s.is_legacy());
+            s.drain_events()
+        };
+        let mut s = Session::new();
+        s.set_legacy_hint((0x07, 0xabcde), Some("0000000abcde".into()));
+        let ev = switch(&mut s);
+        assert!(ev.iter().any(
+            |e| matches!(e, Event::LegacyTransport { mac: Some(m), .. } if m == "0000000abcde")
+        ));
+        assert_eq!(ping(&mut s).as_deref(), Some("getSystemData"));
+        let sys = crate::legacy::tests::SYSTEM.replace("<mac>0000000abcde</mac>", "");
+        s.on_frame(&frame(&sys));
+        assert_eq!(s.unit(), Some((0x07, 0xabcde)));
+        // No hint: unit 1, nothing for clients.
+        let mut s = Session::new();
+        let ev = switch(&mut s);
+        assert!(ev
+            .iter()
+            .any(|e| matches!(e, Event::LegacyTransport { mac: None, .. })));
+        s.on_frame(&frame(&sys));
+        assert_eq!(s.unit(), Some((0x07, 1)));
     }
 
     #[test]

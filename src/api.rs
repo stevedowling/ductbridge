@@ -1726,7 +1726,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn uids(d: &Value) -> Vec<String> {
+    fn register_uids(d: &Value) -> Vec<String> {
         let acs = d["aircons"].as_object().expect("aircons object");
         assert!(!acs.is_empty());
         acs.iter()
@@ -1776,10 +1776,15 @@ pub(crate) mod tests {
         assert_eq!(ids(&st), "abcde");
     }
 
+    /// Register boxes only: a legacy box reports its `<mac>` instead
+    /// (`mid_and_uid_follow_the_transport`).
     #[test]
-    fn every_aircon_has_a_five_hex_digit_uid() {
+    fn every_aircon_on_a_register_box_has_a_five_hex_digit_uid() {
         // The official app crashes ("Uid null") without info.uid.
-        assert_eq!(uids(&sd(&state(), &ApiInfo::default()).unwrap()), ["abcde"]);
+        assert_eq!(
+            register_uids(&sd(&state(), &ApiInfo::default()).unwrap()),
+            ["abcde"]
+        );
         // Small ids are zero-padded, matching the record's characters 4–8.
         let t = Instant::now();
         let st = fed(
@@ -1787,7 +1792,7 @@ pub(crate) mod tests {
             "0703000a10120010100000000 0703000a10501010330000100 0703000a10301e40030000000 0703000a10401006400000000",
         );
         assert_eq!(
-            uids(&system_data(&st, &ApiInfo::default(), t).unwrap()),
+            register_uids(&system_data(&st, &ApiInfo::default(), t).unwrap()),
             ["000a1"]
         );
         // Unit not known yet: 503, never a missing or empty uid.

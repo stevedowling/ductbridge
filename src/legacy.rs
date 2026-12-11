@@ -636,20 +636,18 @@ impl Channel {
 }
 
 /// The unit the records of a legacy box are reported under, and the box's
-/// `<mac>` exactly as received when it gave the unit id: the original tablet
-/// reported it unchanged as `system.mid` and `info.uid` (issue 62). `None`
-/// (unit 1) without a usable `<mac>`; a `<mac>` that is not 5–32 hex digits
-/// is not passed on to clients.
-pub fn unit_for(xml: &str) -> ((u8, u32), Option<String>) {
-    match uid_from_mac(xml).filter(|&u| u != 0) {
-        Some(u) => {
-            let mac = tag(xml, "mac")
-                .filter(|m| (5..=32).contains(&m.len()) && m.bytes().all(|b| b.is_ascii_hexdigit()))
-                .map(str::to_string);
-            ((UNIT_AIRCON, u), mac)
-        }
-        None => ((UNIT_AIRCON, 1), None),
-    }
+/// `<mac>` as received (surrounding whitespace removed, case and leading
+/// digits kept): the original tablet reported it unchanged as `system.mid`
+/// and `info.uid` (issue 62). The unit id is its last five hex digits.
+/// `None` without a usable `<mac>`; a `<mac>` that is not 5–32 hex digits
+/// gives the unit but is not passed on to clients.
+pub fn unit_for(xml: &str) -> Option<((u8, u32), Option<String>)> {
+    let u = uid_from_mac(xml).filter(|&u| u != 0)?;
+    let mac = tag(xml, "mac")
+        .map(str::trim)
+        .filter(|m| (5..=32).contains(&m.len()) && m.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_string);
+    Some(((UNIT_AIRCON, u), mac))
 }
 
 #[cfg(test)]
@@ -717,25 +715,31 @@ pub(crate) mod tests {
         let with =
             |mac: &str| unit_for(&format!("<request>getSystemData</request><mac>{mac}</mac>"));
         // Exactly as received: case and leading digits kept.
-        assert_eq!(with("00AA00ABCDE"), (UNIT, Some("00AA00ABCDE".into())));
-        assert_eq!(with("abcde"), (UNIT, Some("abcde".into())));
-        // Unit id from the last five digits; whitespace is not passed on.
-        assert_eq!(with(" 0000000abcde "), (UNIT, None));
-        // No usable unit id: unit 1 and no id for clients.
-        for bad in ["", "abc", "0000000xyzzy", "0000000000000"] {
-            assert_eq!(with(bad), ((UNIT_AIRCON, 1), None), "{bad:?}");
-        }
         assert_eq!(
-            unit_for("<request>getSystemData</request>"),
-            ((UNIT_AIRCON, 1), None)
+            with("00AA00ABCDE"),
+            Some((UNIT, Some("00AA00ABCDE".into())))
         );
-        // Hex but not a plausible id (too long) is not passed on.
-        assert_eq!(with(&format!("{}abcde", "0".repeat(28))), (UNIT, None));
+        assert_eq!(with("abcde"), Some((UNIT, Some("abcde".into()))));
+        // Whitespace around it is dropped; the id and the string agree.
+        assert_eq!(
+            with(" 0000000abcde\n"),
+            Some((UNIT, Some("0000000abcde".into())))
+        );
+        // No usable unit id.
+        for bad in ["", "abc", "0000000xyzzy", "0000000000000"] {
+            assert_eq!(with(bad), None, "{bad:?}");
+        }
+        assert_eq!(unit_for("<request>getSystemData</request>"), None);
+        // Hex but not a plausible id (too long): the unit, nothing for clients.
+        assert_eq!(
+            with(&format!("{}abcde", "0".repeat(28))),
+            Some((UNIT, None))
+        );
     }
 
     #[test]
     fn system_reply_becomes_registers() {
-        assert_eq!(unit_for(SYSTEM), (UNIT, Some("0000000abcde".into())));
+        assert_eq!(unit_for(SYSTEM), Some((UNIT, Some("0000000abcde".into()))));
         let recs = parse(SYSTEM, UNIT, &HashMap::new());
         let get = |reg| recs.iter().find(|r| r.register == reg).unwrap();
         let s = SystemStatus::decode(get(0x05)).unwrap();

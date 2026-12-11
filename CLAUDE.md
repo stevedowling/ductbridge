@@ -213,10 +213,13 @@ PyPI client. Behaviour worth knowing:
   app crashes without it); unit unknown → 503, never null or empty.
   `system.mid` = `info.uid` = `api::unit_id`, as the original tablet
   (issue 62): register boxes the unit id as 5 lowercase hex digits, as in
-  the records; legacy boxes the `<mac>` exactly as received
+  the records; legacy boxes the `<mac>` as received, whitespace trimmed
   (`BusState::legacy_mac`, only when it is 5–32 hex digits ending in the
   unit id, else the 5-digit form). `system_id` sets only `rid`. Nothing
-  persisted is keyed on either.
+  persisted is keyed on either. On a reconnect the bridge hands the new
+  session the old unit and `<mac>` (`Session::set_legacy_hint`), used if
+  the reply that switches it to legacy has no usable `<mac>` (else unit
+  `07:00001`); a known `<mac>` is never cleared.
 - Wire↔JSON: mode 1 cool, 2 heat, 3 vent, 4 auto, 5 dry; fan off/low/medium/
   high/auto/autoAA (0–5); fresh air none/off/on (0–2).
 - `setAircon` accepts `{"aircons":{"ac1":…}}` and the Python client's

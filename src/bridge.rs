@@ -696,6 +696,16 @@ impl Bridge {
         }
         self.carried_writes.extend(pending);
         self.session = Session::new();
+        // A legacy box's reply may lack <mac>: keep the unit it had.
+        let hint = {
+            let st = self.state();
+            st.unit
+                .filter(|_| st.legacy)
+                .map(|u| (u, st.legacy_mac.clone()))
+        };
+        if let Some((u, mac)) = hint {
+            self.session.set_legacy_hint(u, mac);
+        }
         self.last_tx = None;
         self.started = now;
         self.silent_warned = false;
@@ -897,7 +907,11 @@ impl Bridge {
                 Event::LegacyTransport { why, mac } => {
                     log_warn!("using the legacy XML transport: {why}");
                     st.legacy = true;
-                    st.legacy_mac = mac;
+                    // Keep the known <mac> if this session's switching reply
+                    // had none; api::unit_id checks it against the unit.
+                    if mac.is_some() {
+                        st.legacy_mac = mac;
+                    }
                 }
                 Event::AutoFanUnsupported => {
                     if !st.auto_fan_unsupported {
@@ -1080,6 +1094,40 @@ mod tests {
         st.stale_reports.insert(key, 2);
         assert!(st.observe(old, t));
         assert!(st.pending.contains_key(&key));
+    }
+
+    /// After a reconnect, a legacy reply without `<mac>` keeps the unit and
+    /// the id reported to clients (they would otherwise change).
+    #[test]
+    fn legacy_reconnect_without_mac_keeps_unit_and_id() {
+        use crate::api::{self, ApiInfo};
+        use crate::legacy::tests::{zone, SYSTEM};
+        let t = Instant::now();
+        let (mut b, h) = Bridge::new(TxMode::Active, t);
+        let discover = |b: &mut Bridge, sys: &str, t: Instant| {
+            assert_eq!(slot(b.on_bytes(&encode("Ping"), t)), "getSystemData");
+            b.on_bytes(&encode(sys), t);
+            for n in 1..=8u8 {
+                slot(b.on_bytes(&encode("Ping"), t));
+                b.on_bytes(&encode(&zone(n, 1, "23.0", "25.5", 40)), t);
+            }
+        };
+        discover(&mut b, SYSTEM, t);
+        assert_eq!(h.snapshot().legacy_mac.as_deref(), Some("0000000abcde"));
+
+        b.reset(t);
+        let t2 = t + Duration::from_secs(60);
+        let no_mac = SYSTEM.replace("<mac>0000000abcde</mac>", "");
+        assert_ne!(no_mac, SYSTEM);
+        discover(&mut b, &no_mac, t2);
+        // Still reported 70 s after the first records: online, same unit.
+        let t3 = t2 + Duration::from_secs(70);
+        let st = h.snapshot();
+        assert_eq!(st.unit, Some((0x07, 0xabcde)));
+        assert_eq!(st.legacy_mac.as_deref(), Some("0000000abcde"));
+        let d = api::system_data(&st, &ApiInfo::default(), t3).unwrap();
+        assert_eq!(d["aircons"]["ac1"]["info"]["uid"], "0000000abcde");
+        assert_eq!(d["system"]["mid"], "0000000abcde");
     }
 
     #[test]
