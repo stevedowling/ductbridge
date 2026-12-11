@@ -254,6 +254,21 @@ impl BusState {
         }
     }
 
+    /// Drop everything learnt under `unit` (a legacy session's placeholder
+    /// unit, replaced once the box's `<mac>` arrived).
+    fn forget_unit(&mut self, unit: Unit) {
+        let other = |k: &RegKey| (k.0, k.1) != unit;
+        self.registers.retain(|k, _| other(k));
+        self.pending.retain(|k, _| other(k));
+        self.stale_reports.retain(|k, _| other(k));
+        self.last_seen.remove(&unit);
+        self.first_seen.remove(&unit);
+        if self.unit == Some(unit) {
+            self.unit = None;
+            self.unit_confirmed = false;
+        }
+    }
+
     /// How long a unit may stay silent before it counts as offline.
     pub fn offline_after(unit_type: u8) -> Duration {
         if unit_type == UNIT_AIRCON_RF {
@@ -913,6 +928,19 @@ impl Bridge {
                         st.legacy_mac = mac;
                     }
                 }
+                Event::LegacyUnit { from, to, mac } => {
+                    log_info!(
+                        "control box sent its <mac>: unit {:02x}:{:05x} now {:02x}:{:05x}",
+                        from.0,
+                        from.1,
+                        to.0,
+                        to.1
+                    );
+                    st.forget_unit(from);
+                    if mac.is_some() {
+                        st.legacy_mac = mac;
+                    }
+                }
                 Event::AutoFanUnsupported => {
                     if !st.auto_fan_unsupported {
                         st.auto_fan_unsupported = true;
@@ -1128,6 +1156,40 @@ mod tests {
         let d = api::system_data(&st, &ApiInfo::default(), t3).unwrap();
         assert_eq!(d["aircons"]["ac1"]["info"]["uid"], "0000000abcde");
         assert_eq!(d["system"]["mid"], "0000000abcde");
+    }
+
+    /// Cold start on a reply without `<mac>`: once a reply carries one, the
+    /// unit and `mid`/`uid` follow it and the placeholder unit is forgotten.
+    #[test]
+    fn legacy_cold_start_without_mac_learns_it_later() {
+        use crate::api::{self, ApiInfo};
+        use crate::legacy::tests::{zone, SYSTEM};
+        let t = Instant::now();
+        let (mut b, h) = Bridge::new(TxMode::Active, t);
+        let no_mac = SYSTEM.replace("<mac>0000000abcde</mac>", "");
+        assert_eq!(slot(b.on_bytes(&encode("Ping"), t)), "getSystemData");
+        b.on_bytes(&encode(&no_mac), t);
+        assert_eq!(h.snapshot().unit, Some((0x07, 1)));
+        // Zone replies carry <mac>; then the system again.
+        for n in 1..=8u8 {
+            slot(b.on_bytes(&encode("Ping"), t));
+            b.on_bytes(&encode(&zone(n, 1, "23.0", "25.5", 40)), t);
+        }
+        assert_eq!(slot(b.on_bytes(&encode("Ping"), t)), "getSystemData");
+        b.on_bytes(&encode(&no_mac), t);
+        for n in 1..=8u8 {
+            slot(b.on_bytes(&encode("Ping"), t));
+            b.on_bytes(&encode(&zone(n, 1, "23.0", "25.5", 40)), t);
+        }
+        let st = h.snapshot();
+        assert_eq!(st.unit, Some((0x07, 0xabcde)));
+        assert_eq!(st.legacy_mac.as_deref(), Some("0000000abcde"));
+        assert!(st.registers.keys().all(|k| k.1 == 0xabcde));
+        assert!(!st.last_seen.contains_key(&(0x07, 1)));
+        let d = api::system_data(&st, &ApiInfo::default(), t).unwrap();
+        assert_eq!(d["aircons"]["ac1"]["info"]["uid"], "0000000abcde");
+        assert_eq!(d["system"]["mid"], "0000000abcde");
+        assert_eq!(d["aircons"]["ac1"]["zones"].as_object().unwrap().len(), 8);
     }
 
     #[test]

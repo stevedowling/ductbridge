@@ -58,6 +58,13 @@ pub enum Event {
         why: String,
         mac: Option<String>,
     },
+    /// A legacy session that started on the placeholder unit learnt the
+    /// box's `<mac>`: records now come under `to`; drop those under `from`.
+    LegacyUnit {
+        from: (u8, u32),
+        to: (u8, u32),
+        mac: Option<String>,
+    },
     /// A legacy command was sent; `verified` = listed in the spec.
     LegacyCommand {
         payload: String,
@@ -120,6 +127,9 @@ pub struct Session {
     events: Vec<Event>,
     /// Set once the box turned out to speak only the legacy XML channel.
     legacy: Option<crate::legacy::Channel>,
+    /// The legacy unit is the placeholder `07:00001` (no `<mac>` yet): the
+    /// first reply with a usable `<mac>` replaces it.
+    legacy_provisional: bool,
     /// A previous session's legacy unit and `<mac>`, used if the reply that
     /// switches this one to legacy has no usable `<mac>` (after a reconnect).
     legacy_hint: Option<LegacyId>,
@@ -151,6 +161,7 @@ impl Session {
             mirror: HashMap::new(),
             events: Vec::new(),
             legacy: None,
+            legacy_provisional: false,
             legacy_hint: None,
         }
     }
@@ -267,6 +278,7 @@ impl Session {
         let (unit, mac) = crate::legacy::unit_for(xml)
             .or_else(|| self.legacy_hint.clone())
             .unwrap_or(((UNIT_AIRCON, 1), None));
+        self.legacy_provisional = is_placeholder(unit, &mac);
         let mut carried: Vec<TaggedWrite> = self.take_pending_writes();
         // The session's own register-channel writes (flushes, acks) are
         // meaningless here.
@@ -304,6 +316,9 @@ impl Session {
     }
 
     fn on_legacy_reply(&mut self, xml: &str) {
+        if self.legacy_provisional {
+            self.learn_legacy_unit(xml);
+        }
         let Some(ch) = self.legacy.as_mut() else {
             return;
         };
@@ -326,6 +341,29 @@ impl Session {
             self.events.push(Event::Register(r));
         }
         self.drain_legacy();
+    }
+
+    /// Started on the placeholder unit: take the unit from the first reply
+    /// with a usable `<mac>`, and forget what was learnt under the old one.
+    fn learn_legacy_unit(&mut self, xml: &str) {
+        let Some(ch) = self.legacy.as_mut() else {
+            return;
+        };
+        let Some((to, mac)) = crate::legacy::unit_for(xml) else {
+            return;
+        };
+        let from = ch.unit();
+        self.legacy_provisional = is_placeholder(to, &mac);
+        if to == from {
+            return;
+        }
+        ch.set_unit(to);
+        self.mirror.retain(|k, _| (k.0, k.1) != from);
+        if self.unit == Some(from) {
+            self.unit = None;
+            self.unit_confirmed = false;
+        }
+        self.events.push(Event::LegacyUnit { from, to, mac });
     }
 
     fn drain_legacy(&mut self) {
@@ -492,6 +530,11 @@ impl Session {
     }
 }
 
+/// The legacy unit used while the box's `<mac>` is unknown.
+fn is_placeholder(unit: (u8, u32), mac: &Option<String>) -> bool {
+    unit == (UNIT_AIRCON, 1) && mac.is_none()
+}
+
 /// A legacy XML reply from the box. Observed on a real box (firmware 6.2):
 /// `<?xml version="1.0" encoding="UTF-8" ?><iZS10.3><request>getSystemData…`
 /// in reply to `getSystemData`; the spec's examples start at `<request>`.
@@ -577,6 +620,41 @@ mod tests {
             .any(|e| matches!(e, Event::LegacyTransport { mac: None, .. })));
         s.on_frame(&frame(&sys));
         assert_eq!(s.unit(), Some((0x07, 1)));
+    }
+
+    /// Cold start on a reply without `<mac>`: the placeholder unit is
+    /// replaced by the first reply that has one (Copilot review, PR 74).
+    #[test]
+    fn a_later_mac_replaces_the_placeholder_unit() {
+        let sys = crate::legacy::tests::SYSTEM;
+        let no_mac = sys.replace("<mac>0000000abcde</mac>", "");
+        let mut s = Session::new();
+        assert_eq!(ping(&mut s).as_deref(), Some("getSystemData"));
+        s.on_frame(&frame(&no_mac));
+        assert_eq!(s.unit(), Some((0x07, 1)));
+        let ev = s.drain_events();
+        assert!(ev
+            .iter()
+            .any(|e| matches!(e, Event::LegacyTransport { mac: None, .. })));
+
+        ping(&mut s);
+        s.on_frame(&frame(sys));
+        let ev = s.drain_events();
+        assert!(ev.iter().any(|e| matches!(
+            e,
+            Event::LegacyUnit { from: (0x07, 1), to: (0x07, 0xabcde), mac: Some(m) }
+                if m == "0000000abcde"
+        )));
+        assert_eq!(s.unit(), Some((0x07, 0xabcde)));
+        assert!(s.mirror.keys().all(|k| k.1 == 0xabcde));
+        // Learnt once: a later reply without <mac> changes nothing.
+        ping(&mut s);
+        s.on_frame(&frame(&no_mac));
+        assert!(!s
+            .drain_events()
+            .iter()
+            .any(|e| matches!(e, Event::LegacyUnit { .. })));
+        assert_eq!(s.unit(), Some((0x07, 0xabcde)));
     }
 
     #[test]

@@ -509,6 +509,12 @@ impl Channel {
         self.unit
     }
 
+    /// Report later records under `unit` (the box's `<mac>` arrived after a
+    /// provisional start). Queued commands do not depend on it.
+    pub fn set_unit(&mut self, unit: (u8, u32)) {
+        self.unit = unit;
+    }
+
     /// Queue a register write as commands. `current` is the box's last
     /// reported value of that register.
     pub fn submit(&mut self, w: TaggedWrite, current: Option<&Record>) {
