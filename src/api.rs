@@ -183,6 +183,32 @@ impl View<'_> {
         let r = self.reg(ZoneState::REG, n)?;
         ZoneState::decode(r).ok().map(|z| (z, r))
     }
+    /// System status as `getSystemData` reports it: a fresh pending write
+    /// (always a full record built on the latest status) over the box's
+    /// report, so a client re-reading right after `setAircon` sees its change
+    /// instead of waiting for the box to echo it. Control planning is unchanged:
+    /// it already combines desired settings with reported sensor readings.
+    pub(crate) fn status_shown(&self) -> Option<SystemStatus> {
+        self.desired(SystemStatus::REG, 0)
+            .and_then(|r| SystemStatus::decode(r).ok())
+            .or_else(|| self.status().map(|(s, _)| s))
+    }
+    /// Zone state as `getSystemData` reports it: the client-set fields (open,
+    /// damper %, setpoint) of a fresh pending write over the box's report.
+    /// Sensor type and measured temperature always come from the box, since a
+    /// zone write carries neither.
+    pub(crate) fn zone_shown(&self, n: u8) -> Option<ZoneState> {
+        let (mut z, _) = self.zone(n)?;
+        if let Some(p) = self
+            .desired(ZoneState::REG, n)
+            .and_then(|r| ZoneState::decode(r).ok())
+        {
+            z.open = p.open;
+            z.percent = p.percent;
+            z.set_temp = p.set_temp;
+        }
+        Some(z)
+    }
     /// Value a new partial write builds on: pending desired value if any,
     /// else the confirmed register.
     pub(crate) fn desired(&self, reg: u8, zone: u8) -> Option<&Record> {
@@ -318,7 +344,7 @@ pub fn unit_id(st: &BusState, unit: (u8, u32)) -> String {
 
 fn all_system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value, String> {
     let v = view(st, now)?;
-    let (s, _) = v.status().expect("checked in view");
+    let s = v.status_shown().expect("checked in view");
     let app = &st.app;
     let running = crate::features::running(st, now);
     let zi = v.info();
@@ -333,7 +359,7 @@ fn all_system_data(st: &BusState, info: &ApiInfo, now: Instant) -> Result<Value,
 
     let mut zones = Map::new();
     for n in 1..=v.zone_count() {
-        let (z, _) = v.zone(n).expect("checked in view");
+        let z = v.zone_shown(n).expect("checked in view");
         let zc = v
             .reg(ZoneConfig::REG, n)
             .and_then(|r| ZoneConfig::decode(r).ok());
@@ -1551,14 +1577,62 @@ pub(crate) mod tests {
             .unwrap();
         // Off from the first request is kept.
         assert_eq!(w2[0].to_string(), "0701abcde0500020330000100");
-        // getSystemData still shows the confirmed value.
+        // getSystemData shows the pending value straight away.
         let d = system_data(&st, &ApiInfo::default(), now).unwrap();
-        assert_eq!(d["aircons"]["ac1"]["info"]["state"], "on");
+        assert_eq!(d["aircons"]["ac1"]["info"]["state"], "off");
         // A stale pending value is ignored.
         let late = now + crate::bridge::PENDING_TTL;
         let w3 = set_aircon(&q(r#"{"ac1":{"info":{"mode":"heat"}}}"#), &st, late).map(|p| p.writes);
         // (unit offline by then only if past 80 s; PENDING_TTL is 30 s)
         assert_eq!(w3.unwrap()[0].to_string(), "0701abcde0501020330000100");
+        // And getSystemData falls back to the box's report.
+        let d = system_data(&st, &ApiInfo::default(), late).unwrap();
+        assert_eq!(d["aircons"]["ac1"]["info"]["state"], "on");
+    }
+
+    #[test]
+    fn system_data_shows_pending_zone_writes_with_box_sensor_values() {
+        let mut st = state();
+        let now = Instant::now();
+        let w = set_aircon(
+            &q(r#"{"ac1":{"zones":{"z02":{"state":"open","setTemp":22}}}}"#),
+            &st,
+            now,
+        )
+        .map(|p| p.writes)
+        .unwrap();
+        st.pending.insert(
+            crate::session::key_of(&w[0]),
+            crate::bridge::Pending {
+                record: w[0],
+                seq: 1,
+                accepted: now,
+                confirmed: false,
+            },
+        );
+        let d = system_data(&st, &ApiInfo::default(), now).unwrap();
+        let z2 = &d["aircons"]["ac1"]["zones"]["z02"];
+        // Client-set fields come from the pending write...
+        assert_eq!(
+            (&z2["state"], &z2["setTemp"]),
+            (&json!("open"), &json!(22.0))
+        );
+        assert_eq!(z2["value"], 50);
+        // ...sensor fields from the box, which a zone write does not carry.
+        assert_eq!(
+            (&z2["type"], &z2["measuredTemp"]),
+            (&json!(1), &json!(21.3))
+        );
+        // Other zones are untouched.
+        assert_eq!(d["aircons"]["ac1"]["zones"]["z01"]["state"], "open");
+        // Once stale, the box's report is shown again.
+        let late = now + crate::bridge::PENDING_TTL;
+        let d = system_data(&st, &ApiInfo::default(), late).unwrap();
+        let z2 = &d["aircons"]["ac1"]["zones"]["z02"];
+        assert_eq!(
+            (&z2["state"], &z2["setTemp"]),
+            (&json!("close"), &json!(24.0))
+        );
     }
 
     #[test]
