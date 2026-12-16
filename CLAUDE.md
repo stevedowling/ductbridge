@@ -249,8 +249,15 @@ PyPI client. Behaviour worth knowing:
 - `setAircon` / `Handle::submit` return a `Plan`: writes plus an optional
   new `AppState`, applied together under the state lock (refused as a whole
   in listen-only mode or before Steady). `app_version` bumps on change.
-- No optimistic update: `getSystemData` reflects a write once the CB echoes
-  the register (HA's 15 s poll catches up). But `setAircon` builds on
+- `getSystemData` shows a fresh pending write straight away for system
+  status (05) and zone state (03): `View::status_shown`/`zone_shown`. HA
+  re-reads 0.5 s after `setAircon` and otherwise polls every 15 s, and a
+  legacy box re-reads one zone per Ping, so echo-only reporting left HA up
+  to ~18 s behind a tap. Zones take only open, damper % and setpoint from
+  the pending write; sensor type and measured temperature stay the box's.
+  A dropped write or the 30 s TTL reverts to the box's report. Control logic
+  (`features`, timers) still reads the box's report via `status`/`zone`.
+  The filter reset is not shown early (see above). `setAircon` builds on
   *pending* desired values (`BusState::pending`, set by `Handle::submit`),
   so back-to-back partial updates don't undo each other. Planning and
   queueing happen under one lock. Each submission gets a sequence number
