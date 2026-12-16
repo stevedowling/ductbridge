@@ -186,8 +186,8 @@ impl View<'_> {
     /// System status as `getSystemData` reports it: a fresh pending write
     /// (always a full record built on the latest status) over the box's
     /// report, so a client re-reading right after `setAircon` sees its change
-    /// instead of waiting for the box to echo it. Control logic keeps using
-    /// [`View::status`], the box's own report.
+    /// instead of waiting for the box to echo it. Control planning is unchanged:
+    /// it already combines desired settings with reported sensor readings.
     pub(crate) fn status_shown(&self) -> Option<SystemStatus> {
         self.desired(SystemStatus::REG, 0)
             .and_then(|r| SystemStatus::decode(r).ok())
