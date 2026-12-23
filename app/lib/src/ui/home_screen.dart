@@ -218,9 +218,6 @@ class _ZoneGrid {
   Widget sliver() {
     final info = data.aircon.info;
     final mode = info.mode;
-    final canPick =
-        info.climateControl != true &&
-        (mode == Mode.cool || mode == Mode.heat || mode == Mode.auto);
     const gap = 12.0;
     return SliverLayoutBuilder(
       builder: (context, constraints) {
@@ -244,7 +241,7 @@ class _ZoneGrid {
               controller: controller,
               zone: z,
               isMyZone: info.myZone == z.number,
-              canBeMyZone: canPick,
+              canBeMyZone: !info.myZoneIsAutomatic,
               smartAuto: mode == Mode.myAuto,
             );
           },

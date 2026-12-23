@@ -28,8 +28,8 @@ class ZoneCard extends StatelessWidget {
   /// This zone's sensor drives the unit.
   final bool isMyZone;
 
-  /// Whether the user may pick a zone to drive the unit (cool/heat modes,
-  /// not under room-sensor auto).
+  /// Whether the user may pick a zone to drive the unit (in any mode, on or
+  /// off, unless ductbridge is choosing it).
   final bool canBeMyZone;
 
   /// Room-sensor auto (MyAuto) sets every sensor zone to its shared targets, so a zone's
