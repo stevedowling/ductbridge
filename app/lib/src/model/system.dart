@@ -243,6 +243,15 @@ class AirconInfo {
   Mode? get effectiveMode =>
       mode == Mode.myAuto ? (myAutoCurrentMode ?? Mode.auto) : mode;
 
+  /// Whether ductbridge is choosing MyZone itself right now (MyAuto, or
+  /// climate control while cooling or heating), so a pick would be undone.
+  /// Neither runs while the unit is off or quiet night is running.
+  bool get myZoneIsAutomatic =>
+      on &&
+      !quietNightRunning &&
+      (mode == Mode.myAuto ||
+          (climateControl == true && (mode == Mode.cool || mode == Mode.heat)));
+
   static AirconInfo _parse(Map<String, Object?> j) {
     final fresh = _str(j['freshAirStatus']);
     return AirconInfo._(

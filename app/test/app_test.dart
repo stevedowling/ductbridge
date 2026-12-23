@@ -267,6 +267,50 @@ void main() {
     await close(tester);
   });
 
+  // (settings on top of the fixture, whether MyZone can be moved)
+  for (final (info, movable) in <(Map<String, Object>, bool)>[
+    ({'mode': 'cool'}, true),
+    ({'mode': 'heat'}, true),
+    ({'mode': 'auto'}, true),
+    ({'mode': 'vent'}, true),
+    ({'mode': 'dry'}, true),
+    ({'mode': 'vent', 'state': 'off'}, true),
+    ({'mode': 'myauto'}, false),
+    ({'mode': 'myauto', 'state': 'off'}, true),
+    ({'mode': 'cool', 'climateControlModeEnabled': true}, false),
+    ({'mode': 'heat', 'climateControlModeEnabled': true}, false),
+    ({'mode': 'vent', 'climateControlModeEnabled': true}, true),
+    ({'mode': 'cool', 'climateControlModeEnabled': true, 'state': 'off'}, true),
+    (
+      {
+        'mode': 'cool',
+        'climateControlModeEnabled': true,
+        'quietNightModeIsRunning': true,
+      },
+      true,
+    ),
+  ]) {
+    testWidgets('MyZone ${movable ? 'can' : 'cannot'} be moved: $info', (
+      tester,
+    ) async {
+      final fake = FakeDuctbridge();
+      (((fake.system['aircons'] as Map)['ac1'] as Map)['info'] as Map).addAll(
+        <String, Object?>{'state': 'on', 'myZone': 1, ...info},
+      );
+      await launch(tester, fake: fake);
+      final other = tester.widget<IconButton>(
+        find
+            .ancestor(
+              of: find.byIcon(Icons.location_searching),
+              matching: find.byType(IconButton),
+            )
+            .first,
+      );
+      expect(other.onPressed, movable ? isNotNull : isNull);
+      await close(tester);
+    });
+  }
+
   testWidgets('lost connection shows a banner and keeps the data', (
     tester,
   ) async {
